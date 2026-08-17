@@ -35,3 +35,6 @@ controller/build/
 *.log
 _restart.sh
 run.log*
+
+# PSN OAuth tokens - secrets, never commit
+config/psn_tokens.json

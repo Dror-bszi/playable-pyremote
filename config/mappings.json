@@ -1,11 +1,12 @@
 {
   "thresholds": {
-    "delta_threshold": 0.03,
+    "delta_threshold": 0.01,
     "shrug_minimum": 0.05,
     "mouth_open_minimum": 0.02,
-    "raise_minimum": 0.1
+    "raise_minimum": 0.05
   },
   "mappings": {
+    "mouth_open": "CROSS",
     "right_elbow_raise": "CIRCLE"
   }
 }

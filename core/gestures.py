@@ -6,9 +6,20 @@ import cv2
 import mediapipe as mp
 import numpy as np
 from typing import Optional, List, Tuple
+import logging
+import os
 import time
 
-from core.latency import now_ns
+from core.latency import LOG as LATENCY_LOG, now_ns
+
+logger = logging.getLogger(__name__)
+
+# Which MediaPipe models run on each frame:
+#   pose_face (default) - Pose-lite every frame; FaceMesh only while mouth_open is mapped
+#   holistic            - previous behaviour: Holistic (pose + face + hands) every frame
+# Roll back without a code change:
+#   sudo systemctl set-environment PLAYABLE_VISION_MODEL=holistic && sudo systemctl restart playable
+VISION_MODEL = os.environ.get("PLAYABLE_VISION_MODEL", "pose_face").strip().lower()
 
 
 class GestureDetector:
@@ -34,15 +45,30 @@ class GestureDetector:
         except Exception as e:
             raise RuntimeError(f"Failed to open camera {camera_index}: {e}")
 
-        # Initialize MediaPipe Holistic (pose + face mesh in one pass)
-        # model_complexity=0 is fastest — important for RPi5 real-time performance
-        self.mp_pose = mp.solutions.pose      # kept for PoseLandmark enums and POSE_CONNECTIONS
+        # MediaPipe models. model_complexity=0 is fastest — important on the RPi5.
+        self.mp_pose = mp.solutions.pose      # PoseLandmark enums and POSE_CONNECTIONS
         self.mp_drawing = mp.solutions.drawing_utils
-        self.holistic = mp.solutions.holistic.Holistic(
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
-            model_complexity=0
-        )
+        self.vision_model = VISION_MODEL if VISION_MODEL in ("pose_face", "holistic") else "pose_face"
+        self.holistic = None
+        self.pose = None
+        self.face_mesh = None
+        if self.vision_model == "holistic":
+            self.holistic = mp.solutions.holistic.Holistic(
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5,
+                model_complexity=0
+            )
+        else:
+            self.pose = mp.solutions.pose.Pose(
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5,
+                model_complexity=0
+            )
+            # FaceMesh is created lazily, the first time mouth_open is mapped.
+        # Set by detect_gestures(): run the face model only when a mapped gesture needs it.
+        self.need_face = True
+        logger.info(f"Vision model: {self.vision_model}")
+        LATENCY_LOG.note("vision_model", self.vision_model)
 
         # State tracking
         self.previous_landmarks = None
@@ -90,6 +116,33 @@ class GestureDetector:
         except Exception:
             return None
 
+    def _run_models(self, rgb_frame: np.ndarray):
+        """
+        Run the configured MediaPipe model(s) on one RGB frame.
+
+        Returns:
+            (pose_landmarks, face_landmarks); either may be None.
+            Face landmarks are image-normalized in both modes, so the
+            mouth_open threshold means the same thing in both.
+        """
+        if self.holistic is not None:
+            results = self.holistic.process(rgb_frame)
+            return results.pose_landmarks, results.face_landmarks
+
+        pose_landmarks = self.pose.process(rgb_frame).pose_landmarks
+        face_landmarks = None
+        if self.need_face:
+            if self.face_mesh is None:
+                self.face_mesh = mp.solutions.face_mesh.FaceMesh(
+                    max_num_faces=1,
+                    refine_landmarks=False,
+                    min_detection_confidence=0.5,
+                    min_tracking_confidence=0.5
+                )
+            faces = self.face_mesh.process(rgb_frame).multi_face_landmarks
+            face_landmarks = faces[0] if faces else None
+        return pose_landmarks, face_landmarks
+
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
@@ -113,22 +166,22 @@ class GestureDetector:
         self.current_frame = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
 
         # Picamera2 delivers RGB888 — pass directly to MediaPipe (no conversion needed)
-        results = self.holistic.process(rgb_frame)
+        pose_landmarks, face_landmarks = self._run_models(rgb_frame)
         self.last_timing = {
             "frame_id": self.frame_id,
             "sensor_ts_ns": self._last_sensor_ts,
             "t_req_ns": t_req,
             "t_cap_ns": t_cap,
             "t_inf_ns": now_ns(),
-            "pose": 1 if results.pose_landmarks else 0,
+            "pose": 1 if pose_landmarks else 0,
         }
 
         # Always update face landmarks (may be None if face not visible)
-        self.current_face_landmarks = results.face_landmarks
+        self.current_face_landmarks = face_landmarks
 
-        if results.pose_landmarks:
-            self.current_landmarks = results.pose_landmarks
-            return results.pose_landmarks
+        if pose_landmarks:
+            self.current_landmarks = pose_landmarks
+            return pose_landmarks
 
         return None
 
@@ -168,9 +221,9 @@ class GestureDetector:
             rgb_frame = self._capture_rgb()
             if rgb_frame is None:
                 return None
-            results = self.holistic.process(rgb_frame)
+            pose_landmarks, _ = self._run_models(rgb_frame)
             frame_to_use = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
-            landmarks_to_use = results.pose_landmarks if results.pose_landmarks else None
+            landmarks_to_use = pose_landmarks
         else:
             frame_to_use = self.current_frame.copy()
             landmarks_to_use = self.current_landmarks
@@ -266,6 +319,9 @@ class GestureDetector:
             List of (button_name, action) tuples where action is 'press' or 'release'
         """
         detected_events = []
+
+        # Only pay for the face model when a mapped gesture uses it
+        self.need_face = "mouth_open" in mappings
 
         # Process current frame
         landmarks = self.process_frame()
@@ -458,7 +514,7 @@ class GestureDetector:
 
     def _check_mouth_open(self) -> bool:
         """
-        Detect when mouth is open using Holistic face mesh landmarks.
+        Detect when mouth is open using face mesh landmarks (Holistic or FaceMesh).
 
         Uses the vertical distance between upper inner lip (landmark 13)
         and lower inner lip (landmark 14).  Y increases downward, so the
@@ -487,12 +543,14 @@ class GestureDetector:
             except Exception:
                 pass
             self._camera_started = False
-        if hasattr(self, 'holistic') and self.holistic:
-            try:
-                self.holistic.close()
-            except Exception:
-                pass
-            self.holistic = None
+        for name in ("holistic", "pose", "face_mesh"):
+            model = getattr(self, name, None)
+            if model:
+                try:
+                    model.close()
+                except Exception:
+                    pass
+                setattr(self, name, None)
 
     def __del__(self):
         """Ensure cleanup on deletion."""

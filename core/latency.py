@@ -89,6 +89,12 @@ class _LatencyLog:
             fh.write(f"boottime_ns={time.clock_gettime_ns(time.CLOCK_BOOTTIME)}\n")
         self.enabled = True
 
+    def note(self, key, value):
+        """Append a key=value line to meta.txt (e.g. which vision model ran)."""
+        if self.enabled:
+            with open(os.path.join(self.run_dir, "meta.txt"), "a") as fh:
+                fh.write(f"{key}={value}\n")
+
     def frame(self, row):
         if self.enabled:
             self.frames.write(row)

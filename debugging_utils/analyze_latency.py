@@ -182,6 +182,11 @@ def main():
     ]
 
     print(f"run: {args.run_dir}")
+    meta_path = os.path.join(args.run_dir, "meta.txt")
+    if os.path.exists(meta_path):
+        for line in open(meta_path):
+            if line.startswith("vision_model="):
+                print(f"vision model: {line.split('=', 1)[1].strip()}")
     print(f"frames: {len(frames)}  duration: {duration_s:.1f} s  processed FPS: {fps:.2f}  "
           f"pose found: {pose_rate:.0%}")
     if bad_sensor:

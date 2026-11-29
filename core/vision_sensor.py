@@ -12,7 +12,6 @@ from typing import Dict, Set, Optional
 from core.gestures import GestureDetector
 from core.mappings import GestureMapping
 from core.latency import LOG as LATENCY_LOG, now_ns
-from core.session_recorder import RECORDER as SESSION_RECORDER
 
 
 # Configure logging (if not already configured by main)
@@ -24,10 +23,17 @@ if not logging.getLogger().handlers:
     )
 logger = logging.getLogger(__name__)
 
-# Debounce: how many consecutive frames a gesture must be in the same
-# state before a press or release event is emitted to the pipe.
-DEBOUNCE_PRESS_FRAMES = 3
-DEBOUNCE_RELEASE_FRAMES = 3
+# Debounce (time-based, so it behaves the same at any FPS). Times use the
+# frame capture time, not the wall clock.
+#   press:   gesture seen in >= PRESS_CONFIRM_FRAMES consecutive frames spanning
+#            >= PRESS_CONFIRM_MS (at ~20 fps: the onset frame + 1 more frame)
+#   release: gesture absent for >= RELEASE_CONFIRM_MS, and the button has been
+#            held for >= MIN_HOLD_MS (so a short gesture still reaches the game)
+# Flicker near a threshold is handled mainly by hysteresis in GestureDetector.
+PRESS_CONFIRM_FRAMES = 2
+PRESS_CONFIRM_MS = 30
+RELEASE_CONFIRM_MS = 150
+MIN_HOLD_MS = 150
 
 
 class VisionSensor:
@@ -56,8 +62,11 @@ class VisionSensor:
         # Per-button consecutive-frame counters.
         # Positive count = frames continuously seeing 'press'.
         # Negative count (release counter) = frames continuously seeing 'release'.
-        self._debounce_press: Dict[str, int] = {}    # consecutive detected frames
-        self._debounce_release: Dict[str, int] = {}  # consecutive absent frames
+        # Per-button debounce state (see process_gesture_events)
+        self._press_frames: Dict[str, int] = {}     # consecutive frames with the gesture
+        self._press_since: Dict[str, int] = {}      # capture time (ns) of the first of them
+        self._absent_since: Dict[str, int] = {}     # capture time (ns) the gesture disappeared
+        self._pressed_at: Dict[str, int] = {}       # capture time (ns) the press was emitted
         self._debounced_pressed: Set[str] = set()
         # Frame id where the current press/release debounce run started (latency log)
         self._onset_frame: Dict[str, int] = {}    # buttons in confirmed-pressed state
@@ -296,61 +305,75 @@ class VisionSensor:
         logger.error(f"Failed to write event after {max_retries} attempts: {button_name} {action}")
         return False
 
-    def process_gesture_events(self, detected_events: list):
-        """
-        Apply debounce filtering then emit press/release events on confirmed state changes.
+    def _reset_debounce(self):
+        """Forget all debounce timers (pressed buttons are handled by the caller)."""
+        self._press_frames.clear()
+        self._press_since.clear()
+        self._absent_since.clear()
+        self._pressed_at.clear()
 
-        A button press is emitted only after DEBOUNCE_PRESS_FRAMES consecutive frames
-        where the gesture is detected. A release is emitted only after
-        DEBOUNCE_RELEASE_FRAMES consecutive frames where it is absent.
-        This eliminates rapid-fire toggling caused by per-frame MediaPipe jitter.
+    def process_gesture_events(self, detected_events: list, t_ns: Optional[int] = None):
+        """
+        Debounce per button, then emit press/release on confirmed state changes.
+
+        Several gestures may map to the same button: the button counts as
+        detected in a frame if ANY of its gestures is detected (OR), so one
+        gesture's "absent" no longer cancels another gesture's hold.
 
         Args:
-            detected_events: List of (button_name, action) tuples from gesture detector
-                             where action is 'press' (detected this frame) or 'release' (not detected)
+            detected_events: (button_name, 'press'|'release') per mapped gesture for
+                             this frame; 'press' = detected in this frame.
+            t_ns: capture time of this frame (monotonic ns). Defaults to now.
         """
+        if t_ns is None:
+            t_ns = now_ns()
+        detected: Dict[str, bool] = {}
         for button_name, action in detected_events:
-            if action == 'press':
-                # Increment press counter, reset release counter
-                self._debounce_press[button_name] = self._debounce_press.get(button_name, 0) + 1
-                self._debounce_release[button_name] = 0
-                if self._debounce_press[button_name] == 1:
-                    self._onset_frame[button_name] = self._current_frame_id()
+            detected[button_name] = detected.get(button_name, False) or action == 'press'
 
-                # Emit press only when we have enough consecutive detected frames
-                # and the button isn't already in pressed state
-                if (self._debounce_press[button_name] >= DEBOUNCE_PRESS_FRAMES
-                        and button_name not in self._debounced_pressed):
-                    self._debounced_pressed.add(button_name)
-                    t_write = now_ns()  # before the write: the reader can log first
-                    if self.write_button_event_with_retry(button_name, 'press'):
-                        SESSION_RECORDER.on_event(button_name, 'press')  # therapist-ui: session data
-                    LATENCY_LOG.event('vision_write', button_name, 'press',
-                                      self._onset_frame.get(button_name, ''),
-                                      self._current_frame_id(), t_ns=t_write)
+        for button_name, is_on in detected.items():
+            pressed = button_name in self._debounced_pressed
+            if is_on:
+                self._absent_since.pop(button_name, None)
+                n = self._press_frames.get(button_name, 0) + 1
+                self._press_frames[button_name] = n
+                if n == 1:
+                    self._press_since[button_name] = t_ns
+                    if not pressed:
+                        self._onset_frame[button_name] = self._current_frame_id()
+                held_ms = (t_ns - self._press_since[button_name]) / 1e6
+                if (not pressed and n >= PRESS_CONFIRM_FRAMES
+                        and held_ms >= PRESS_CONFIRM_MS):
+                    self._emit(button_name, 'press')
+                    self._pressed_at[button_name] = t_ns
                     logger.info(f"Gesture activated: {button_name} "
-                                f"(confirmed over {DEBOUNCE_PRESS_FRAMES} frames)")
-
-            else:  # 'release'
-                # Increment release counter, reset press counter
-                self._debounce_release[button_name] = self._debounce_release.get(button_name, 0) + 1
-                self._debounce_press[button_name] = 0
-                if self._debounce_release[button_name] == 1:
+                                f"({n} frames, {held_ms:.0f} ms)")
+            else:
+                self._press_frames[button_name] = 0
+                if not pressed:
+                    continue
+                if button_name not in self._absent_since:
+                    self._absent_since[button_name] = t_ns
                     self._onset_frame[button_name] = self._current_frame_id()
-
-                # Emit release only when we have enough consecutive absent frames
-                # and the button is currently in pressed state
-                if (self._debounce_release[button_name] >= DEBOUNCE_RELEASE_FRAMES
-                        and button_name in self._debounced_pressed):
-                    self._debounced_pressed.discard(button_name)
-                    t_write = now_ns()  # before the write: the reader can log first
-                    if self.write_button_event_with_retry(button_name, 'release'):
-                        SESSION_RECORDER.on_event(button_name, 'release')  # therapist-ui: session data
-                    LATENCY_LOG.event('vision_write', button_name, 'release',
-                                      self._onset_frame.get(button_name, ''),
-                                      self._current_frame_id(), t_ns=t_write)
+                absent_ms = (t_ns - self._absent_since[button_name]) / 1e6
+                hold_ms = (t_ns - self._pressed_at.get(button_name, t_ns)) / 1e6
+                if absent_ms >= RELEASE_CONFIRM_MS and hold_ms >= MIN_HOLD_MS:
+                    self._emit(button_name, 'release')
+                    self._absent_since.pop(button_name, None)
                     logger.info(f"Gesture deactivated: {button_name} "
-                                f"(absent for {DEBOUNCE_RELEASE_FRAMES} frames)")
+                                f"(absent {absent_ms:.0f} ms, held {hold_ms:.0f} ms)")
+
+    def _emit(self, button_name: str, action: str):
+        """Write a confirmed press/release to the pipe and the latency log."""
+        if action == 'press':
+            self._debounced_pressed.add(button_name)
+        else:
+            self._debounced_pressed.discard(button_name)
+        t_write = now_ns()  # before the write: the reader can log first
+        self.write_button_event_with_retry(button_name, action)
+        LATENCY_LOG.event('vision_write', button_name, action,
+                          self._onset_frame.get(button_name, ''),
+                          self._current_frame_id(), t_ns=t_write)
 
     def _current_frame_id(self):
         """Frame id of the frame currently being processed (latency log)."""
@@ -385,13 +408,11 @@ class VisionSensor:
                 )
 
             # Reset debounce state — stale counters from old mappings are invalid
-            self._debounce_press.clear()
-            self._debounce_release.clear()
+            self._reset_debounce()
 
             # Release any buttons that were held under the old config
             for button_name in list(self._debounced_pressed):
-                if self.write_button_event_with_retry(button_name, 'release'):
-                    SESSION_RECORDER.on_event(button_name, 'release')  # therapist-ui: session data
+                self.write_button_event_with_retry(button_name, 'release')
             self._debounced_pressed.clear()
 
             self._config_mtime = mtime
@@ -494,8 +515,9 @@ class VisionSensor:
                 # --- Gesture detection and debounce ---
                 if self.camera_available and self.gesture_detector:
                     detected_events = self.gesture_detector.detect_gestures(mappings)
-                    self.process_gesture_events(detected_events)
                     timing = self.gesture_detector.last_timing
+                    self.process_gesture_events(
+                        detected_events, timing['t_cap_ns'] if timing else None)
                     if LATENCY_LOG.enabled and timing is not None:
                         LATENCY_LOG.frame([
                             timing['frame_id'], timing['sensor_ts_ns'],
@@ -507,11 +529,9 @@ class VisionSensor:
                 else:
                     # Camera not available — release any held buttons
                     for button_name in list(self._debounced_pressed):
-                        if self.write_button_event_with_retry(button_name, 'release'):
-                            SESSION_RECORDER.on_event(button_name, 'release')  # therapist-ui: session data
+                        self.write_button_event_with_retry(button_name, 'release')
                     self._debounced_pressed.clear()
-                    self._debounce_press.clear()
-                    self._debounce_release.clear()
+                    self._reset_debounce()
 
                 # --- Frame accounting and FPS logging ---
                 self.frame_count += 1

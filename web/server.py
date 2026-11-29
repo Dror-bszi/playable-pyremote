@@ -438,54 +438,103 @@ class BluetoothManager:
                 ],
             }
 
+    # A DualSense only ever connects on its own initiative (PS button). It ignores
+    # connections started by the Pi ("Host is down"). BlueZ accepts its incoming
+    # connection only if the device is Trusted. So paired controllers are kept
+    # UNTRUSTED (no automatic connection), and Grab trusts one for a short window,
+    # waits for the user to press PS, then removes the trust again. Removing trust
+    # does not drop an active connection. (Found and tested 2026-11-29.)
+
+    @staticmethod
+    def _btctl(*args, timeout: float = 5) -> subprocess.CompletedProcess:
+        return subprocess.run(['bluetoothctl', *args], capture_output=True,
+                              text=True, timeout=timeout)
+
+    def _bt_info(self, mac: str) -> str:
+        try:
+            return self._btctl('info', mac).stdout
+        except Exception:
+            return ''
+
     def grab_device(self, mac: str, retries: int = 20, delay: float = 3.0) -> dict:
         """
-        Attempt to connect to a paired device with retries.
-        Useful for stealing a DualSense connection from a PS5.
-        Returns {'success': bool, 'attempts': int, 'error': str|None}.
+        Let a paired controller connect during a window of retries * delay seconds
+        (default 60 s): trust it, wait for the user to press PS, then untrust it.
+        Returns {'success': bool, 'attempts': int, 'total': int, 'error': str|None}.
         """
-        last_err = None
-        for attempt in range(1, retries + 1):
-            try:
-                logger.info(f"grab {mac}: attempt {attempt}/{retries}")
-                r = subprocess.run(
-                    ['bluetoothctl', 'connect', mac],
-                    capture_output=True, text=True, timeout=5,
-                )
-                if r.returncode == 0:
-                    logger.info(f"grab {mac}: connected on attempt {attempt}")
+        if 'Paired: yes' not in self._bt_info(mac):
+            return {'success': False, 'attempts': 0, 'total': retries,
+                    'error': 'controller is not paired with the Pi; pair it first'}
+        try:
+            self._btctl('trust', mac)
+            logger.info(f"grab {mac}: trusted for {retries * delay:.0f} s, waiting for PS button")
+            for attempt in range(1, retries + 1):
+                if 'Connected: yes' in self._bt_info(mac):
+                    logger.info(f"grab {mac}: connected (check {attempt}/{retries})")
                     return {'success': True, 'attempts': attempt, 'total': retries, 'error': None}
-                last_err = r.stdout.strip() or r.stderr.strip() or 'connect failed'
-                logger.info(f"grab {mac}: attempt {attempt} failed — {last_err}")
-            except subprocess.TimeoutExpired:
-                last_err = 'timed out'
-                logger.info(f"grab {mac}: attempt {attempt} timed out")
+                if attempt < retries:
+                    time.sleep(delay)
+            logger.warning(f"grab {mac}: no connection within {retries * delay:.0f} s")
+            return {'success': False, 'attempts': retries, 'total': retries,
+                    'error': 'controller did not connect (press its PS button while Grab is running)'}
+        finally:
+            try:
+                self._btctl('untrust', mac)
+                logger.info(f"grab {mac}: trust removed")
             except Exception as e:
-                last_err = str(e)
-                logger.error(f"grab {mac}: attempt {attempt} error — {e}")
-            if attempt < retries:
-                time.sleep(delay)
-        logger.warning(f"grab {mac}: all {retries} attempts failed")
-        return {'success': False, 'attempts': retries, 'total': retries, 'error': last_err}
+                logger.error(f"grab {mac}: untrust failed: {e}")
 
     def pair_device(self, mac: str) -> dict:
-        """Pair, trust, and connect a device. Stops any active scan first."""
+        """
+        Pair a controller that is in pairing mode (PS + Create, fast flashing).
+
+        Runs ONE bluetoothctl session with a NoInputNoOutput agent, so BlueZ stores
+        a link key (Bonded: yes) and the controller can be grabbed again after a
+        reboot. Separate pair/trust/connect processes without an agent left the
+        controller paired but not bonded, so it never came back after a reboot.
+        The controller is left untrusted: connect it with Grab.
+        """
         self.stop_scan()
-        results = {}
-        for action in ['pair', 'trust', 'connect']:
+        try:
+            self._btctl('remove', mac)          # drop any stale entry or old key
+        except Exception:
+            pass
+        script = [
+            (0, 'agent NoInputNoOutput'),
+            (0, 'default-agent'),
+            (1, 'scan on'),                     # the controller must be discovered in this session
+            (8, 'scan off'),
+            (0, f'pair {mac}'),
+            (12, 'no'),                         # refuse the HID authorization prompt: no auto-connect
+            (2, 'quit'),
+        ]
+        output = ''
+        try:
+            proc = subprocess.Popen(['bluetoothctl'], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for wait, cmd in script:
+                time.sleep(wait)
+                proc.stdin.write(cmd + '\n')
+                proc.stdin.flush()
+            output, _ = proc.communicate(timeout=10)
+        except Exception as e:
+            logger.error(f"pair {mac}: bluetoothctl session error: {e}")
             try:
-                r = subprocess.run(
-                    ['bluetoothctl', action, mac],
-                    capture_output=True, text=True, timeout=20,
-                )
-                results[action] = r.returncode == 0
-                logger.info(f"bluetoothctl {action} {mac}: rc={r.returncode}")
-            except subprocess.TimeoutExpired:
-                results[action] = False
-                logger.warning(f"bluetoothctl {action} {mac}: timed out")
-            except Exception as e:
-                results[action] = False
-                logger.error(f"bluetoothctl {action} {mac}: {e}")
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            self._btctl('untrust', mac)
+        except Exception:
+            pass
+        info = self._bt_info(mac)
+        results = {
+            'pair': 'Paired: yes' in info,
+            'bond': 'Bonded: yes' in info,
+            'untrusted': 'Trusted: no' in info,
+        }
+        logger.info(f"pair {mac}: {results} (pairing successful in session: "
+                    f"{'Pairing successful' in _ANSI_ESCAPE.sub('', output)})")
         return results
 
 
@@ -559,6 +608,7 @@ def get_status():
     try:
         status = {
             'controller_connected': False,
+            'controller_macs': [],   # lower-case MACs of every connected DualSense
             'controller_name': None,
             'ps5_connected': False,
             'camera_active': False,
@@ -591,9 +641,12 @@ def get_status():
                     if m:
                         name = m.group(1)
                         if 'Motion' not in name and 'Touchpad' not in name:
-                            status['controller_connected'] = True
-                            status['controller_name'] = name
-                            break
+                            if not status['controller_connected']:
+                                status['controller_connected'] = True
+                                status['controller_name'] = name
+                            u = re.search(r'U: Uniq=([0-9A-Fa-f:]{17})', block)
+                            if u and u.group(1).lower() not in status['controller_macs']:
+                                status['controller_macs'].append(u.group(1).lower())
         except Exception:
             pass
 
@@ -744,7 +797,7 @@ def bluetooth_pair():
     if not re.match(r'^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$', mac):
         return jsonify({'error': f'Invalid MAC address: {mac}'}), 400
     results = bluetooth_manager.pair_device(mac)
-    success = results.get('pair') and results.get('trust')
+    success = results.get('pair') and results.get('bond')
     return jsonify({'success': success, 'results': results})
 
 
@@ -798,7 +851,7 @@ def bluetooth_connect():
 
 @app.route('/api/bluetooth/grab', methods=['POST'])
 def bluetooth_grab():
-    """Connect to a paired device with retries — steals DualSense from PS5."""
+    """Let a paired controller connect for ~60 s: the user presses its PS button meanwhile."""
     data = request.get_json() or {}
     mac = data.get('mac', '').strip()
     if not mac or not re.match(r'^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$', mac):

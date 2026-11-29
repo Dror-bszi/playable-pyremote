@@ -158,8 +158,26 @@ Mappings this run: `mouth_open → CROSS`, `right_elbow_raise → CIRCLE`, `left
 - Note: elbow raise = `is_raised OR (moving_up AND above shoulder)`; the `moving_up` part compares
   per-frame deltas with `delta_threshold`, so it gets weaker at higher FPS. To be made per-second in the debounce step.
 
+### 11. Ido: "a lot of the mouth opens didn't work" → diagnosed and fixed
+- Added per-frame `face` (found / not found / face model not run) and `lip_gap` columns to `frames.csv`
+  (commit "perf: log face found + lip gap per frame").
+- Test run_20261129_140700: 10 mouth opens at play distance, then 10 at ~1 m.
+  - Play distance (14:08:48–14:09:04): face found **100%**, but open-mouth lip gap only **0.006–0.010** (< 0.02 threshold) → never fired.
+  - ~1 m (14:09:20–28): lip gap **~0.10** → fired.
+  - Face lost completely for some stretches (14:07:22–56, ~14:09:14–18, ~14:09:32–36), probably while Ido was moving. To confirm.
+- **Cause:** the lip gap is normalized to image height, so it scales with distance. Not caused by the model swap
+  (Holistic's face landmarks use the same normalization). The old docstring claiming "face-scale invariant" was wrong.
+- **Fix** (commit "fix: mouth_open uses lip gap / face height"): `GestureDetector.mouth_ratio()` =
+  (lm14.y − lm13.y) / (lm152.y − lm10.y). `mouth_open_minimum` default 0.02 → **0.10** (gestures.py, mappings.py,
+  repo `config/mappings.json`). Logs `face_h` per frame too.
+- On the Pi: live `config/mappings.json` kept as is except `mouth_open_minimum` set to 0.10 (the patch was applied with
+  the live file stashed and restored). Closed mouth right after restart: ratio ≈ 0.
+- Note: the dashboard API accepts `mouth_open_minimum` 0.10–1.0 (`web/server.py:948`), which fits the new ratio scale.
+- 0.10 is a first guess, to be tuned with data.
+
 ### Next steps
-0. Ask Ido how it felt (faster? missed or extra presses?). Decide whether to merge `perf/pose-plus-facemesh`.
+0. Ido repeats the mouth test (play distance + ~1 m) → check ratio values for open vs closed and tune `mouth_open_minimum`.
+   Then play and confirm mouth_open works; ask how the speed felt. Decide whether to merge `perf/pose-plus-facemesh`.
 1. ~~Lighter model than Holistic~~ (done in step 9, pending play test). Optional later: FaceLandmarker
    (MediaPipe Tasks) `jawOpen` score for mouth_open, if lip-gap proves unreliable.
 2. **Time-based debounce + hysteresis** (plan step 5): debounce is ~237 ms. Together, 1+2 are ~95% of the 375 ms.

@@ -8,7 +8,7 @@
 | Report sections | 4.4 calibration, 4.6 game profiles, 4.7 dashboard · Table I O4. Targets served: calibration ≤ 3 min per movement; 20-min session without failure; SUS ≥ 65 |
 | State | 🔄 in progress |
 | Last update | 2026-11-29 19:20 by Yonatan (Claude session) |
-| Last code commit | `c396d14` (mission work) + `6a14bc3` (merge of `main` with Ido's latency work) on `therapist-ui`, pushed. Plus the hook fix in §4 (commit it before checking) |
+| Last code commit | `b353a62` on `therapist-ui` (pushed): patient chooses buttons (Ido). Before it: `506dce8` hook fix, `6a14bc3` merge of `main`, `c396d14` mission work |
 
 ## 1. Goal and definition of done
 - Goal: turn the existing Flask dashboard into a tool physiotherapists use in a real session. They sign in, open a patient with the patient's key, set the patient's movements and thresholds, run a session with live repetition counts, and see a session summary and progress across sessions. Data is saved on the Pi and synced to an outside cloud service.
@@ -27,7 +27,8 @@
 | 1 | Agree the session-event format with Ido | ✅ | Agreed 2026-11-29, format in §8 |
 | 2 | Data model: therapists, patients, sessions, reps, notes (SQLite on the Pi) | ✅ | `core/storage.py`, `docs/therapist-ui/data-model.md` |
 | 3 | Therapist sign-in added to the existing dashboard | ✅ | `web/auth.py`, templates `login.html`, `first_run.html`, `therapists.html`. First run creates the admin; admin adds therapists |
-| 4 | Patients: create a patient (system assigns the ID key); open a patient by key | ✅ | `web/patients.py`, `patients.html`, `patient.html`. Movements + buttons per patient saved here; no list of all patients (open by key only) |
+| 4 | Patients: create a patient (system assigns the ID key); open a patient by key | ✅ | `web/patients.py`, `patients.html`, `patient.html`. No list of all patients (open by key only). Changed 2026-11-29 (Ido, `b353a62`): the therapist ticks movements only; buttons are the patient's (step 4b) |
+| 4b | Patient chooses the button per movement on `/play`, also mid-session; last choice remembered | ✅ | Ido, `b353a62`. 5 new tests (54 total) |
 | 5 | Per-frame movement values (range of motion) | ⏸ not now | Ido doesn't know yet if he will add them. Build without them |
 | 6 | Repetition counter: count every press sent to the PS5, per movement | ✅ | `core/session_recorder.py`, hooked into `core/vision_sensor.py` (4 places a button event is sent) |
 | 7 | Live session screen (therapist): counter per movement, Start / Pause / End, optional goal | ✅ | `web/sessions.py`, `session_live.html`. Also: time left, reps/min, "no rep for 60 s" warning, notes saved automatically |
@@ -51,7 +52,7 @@
 - Data saved today: only `run.log` (rewritten each time the system starts) and Ido's optional latency logs (`~/playable/latency_logs/`, kept out of git).
 
 ## 4. Work not in git
-- `core/vision_sensor.py` on `therapist-ui`: merging `main` (Ido's new debounce) dropped the session-recorder call, so reps were not counted. Restored in Ido's new `_emit()` and the two "release held buttons" loops. **Must be committed and pushed before Ido checks** (Yonatan).
+- ~~Hook fix in `core/vision_sensor.py`~~: committed and pushed as `506dce8`.
 - A recorded run from Ido for demo mode is coming; record where it is saved when it arrives.
 
 ## 5. Next step
@@ -81,6 +82,7 @@ Run the checking guide §9 on the Pi (needs Yonatan to commit + push first), esp
 | 2026-11-29 | Starting a session writes the patient's movements to `config/mappings.json`; the old mappings are not restored after the session | Yonatan: OK |
 | 2026-11-29 | English UI | Yonatan |
 | 2026-11-29 | Each student merges into `main` when their mission is finished | Team rule (Yonatan + Ido) |
+| 2026-11-29 | **The therapist chooses only the movements; the patient chooses which button each movement presses.** The patient can change it mid-session; the system remembers the patient's last choice; not per game. Replaces "movements + buttons per patient set by the therapist" (step 4) | Ido: the therapist decides what to practise, the patient decides how it plays in the game |
 
 ## 7. Open questions and blockers
 - [ ] How should the data be presented to physiotherapists (session summary, progress)? (Yonatan, with Soroka input)
@@ -245,3 +247,4 @@ Write what failed (step number + what you saw) under §7, and one line in §10 S
 | 2026-11-29 | Yonatan | Committed `c396d14`; merged `main` (Ido's latency work) → `6a14bc3` | `6a14bc3` |
 | 2026-11-29 | Claude | Merge dropped the recorder hook in `core/vision_sensor.py`; restored in `_emit()` + release loops, 49 tests pass on the merged code | hook fix (not committed yet) |
 | 2026-11-29 | Yonatan + Claude | Sessions: 20-min default with auto end, therapist live screen, patient screen `/play` with Finish, summaries (option A), per-session CSV (steps 7, 8, 10, part of 13). 49 tests | not committed |
+| 2026-11-29 | Ido + Claude | Checking guide on the Pi: 9.0 ✅, 9.1 ✅ (49 tests), 9.2 ✅, 9.6 partly ✅, 9.8 ✅, 9.9 ✅; UI steps in progress by Ido. Then built "patient chooses the buttons" (§6 decision): therapist ticks movements; `/play` button choice per movement with swap, mid-session; `/api/session/buttons`; recorder `set_buttons()` closes a held press and keeps `button_changes`; last choice remembered. 54 tests pass on the Pi; Ido tried it in the browser: works | `b353a62` |

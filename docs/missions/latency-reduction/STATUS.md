@@ -5,7 +5,7 @@
 | Mission id | `latency-reduction` |
 | Owner | Ido (backup: Yonatan) |
 | Code branch | `feature/latency-reduction` |
-| Report sections | Latency and FPS targets (median latency t0→t4 < 250 ms, ≥ 15 processed fps); latency budget and model comparison. Section numbers TBD |
+| Report sections | O2 (p95 latency t0→t4 < 150 ms), O3 (release ≤ 200 ms on tracking loss), Table II processing rate (≥ 25 fps); 4.2 model choice, 4.5 state machine, 4.8 latency model; tests 3, 4, 7 |
 | State | 🔄 in progress, paused until the Pi has a cooler |
 | Last update | 2026-11-29 16:30 by Ido (Claude session) |
 | Last code commit | `1f6e445` on `feature/latency-reduction` (pushed: yes), merged into `main` as `7a9ef76` |
@@ -14,9 +14,11 @@
 - Goal: measure where the time goes from movement to PS5 input on the Pi, and cut it with measured changes.
 - Done when:
   - per-stage latency is measured on a **non-throttled** Pi (cooler installed) and the numbers are in the report
-  - median software latency (exposure of the first gesture frame → Remote Play send) is **< 150 ms**, comfortably inside the report's t0→t4 < 250 ms
-  - processed FPS ≥ 15 with a person in view
-  - no button flicker: ≤ 0.5 false activations/min (report target)
+  - **p95 latency t0→t4 < 150 ms** (report O2). Our software measurement starts at the first detected frame, not t0, so t0→t4 is
+    higher by about half a frame on average: keep software p95 well under 150 ms (currently 138 ms, throttled)
+  - **≥ 25 processed fps** with a person in view (report Table II; currently ~20, throttled)
+  - **release ≤ 200 ms after tracking loss**, 0 inputs during loss (report O3; currently 150 ms)
+  - no flicker / false activations: **≤ 0.1 per minute** (report O1)
 
 ## 2. Steps
 | # | Step | State | Notes |

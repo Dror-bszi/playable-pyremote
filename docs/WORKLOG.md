@@ -1,0 +1,88 @@
+# PlayAble work log
+
+Running log of every work step, so any session (human or Claude) can see what
+was done, why, and where to continue. Newest entries at the bottom of each day.
+**Update this file after every step.**
+
+---
+
+## 2026-11-29 (Sun)
+
+### Status at end of entries
+- Pi (`playable-c0e1.local`, user `drorb`) is on branch `perf/latency-instrumentation`.
+  Uncommitted local edits on the Pi: `config/mappings.json`, `config/ps5_config.json` (live config, leave them).
+- Latency logging is **ON** on the Pi until the next reboot
+  (`systemctl set-environment PLAYABLE_LATENCY_LOG=/home/drorb/playable/latency_logs`).
+- Branch is committed on the Mac and the Pi but **not pushed to GitHub** (no GitHub auth on the Mac).
+- **Next:** reconnect PS5, record gesture runs (see "Next steps" at the bottom).
+
+### 1. Camera not detected at boot → fixed (hardware)
+- Service crashed on boot: `Failed to open camera 0: list index out of range`;
+  `rpicam-hello --list-cameras` → "No cameras available!". Boot config was fine
+  (`camera_auto_detect=1`), so it was the ribbon cable. After reseating + reboot the IMX708 was detected.
+- Side bug noticed: on that fatal error `main.py` exits with status 0, so systemd
+  (`Restart=on-failure`) does not restart it. Already in the fix plan (item 1.9: fatal → non-zero exit).
+
+### 2. PS5 Remote Play would not connect → cause: PS5 signed in as Guest
+- Registration (PIN link) succeeded, but every session init was rejected by the PS5 with
+  `RP-Application-Reason` 0x80108B12 / 0x80108B13 / 0x80108B26 (codes not defined in
+  pyremoteplay or chiaki-ng).
+- Ruled out: PSN account (both Roussoj123 and Dror-z failed), RP-Version (PS5 answers `1.0`),
+  the Pi itself (chiaki-ng 1.10.1 on the Mac failed with the same 0x80108b12).
+- PS5 firmware at the time: 14.23.00 (released 2026-11-17). It was **not** the cause.
+- **Real cause:** the PS5 was signed in as a **Guest** user. After switching to the real
+  account, the Pi connected: `Remote Play session READY (PS5: 192.168.1.8, user: Roussoj123)`.
+- **Lesson:** for 0x80108Bxx session errors when registration works, first check which user is
+  active on the PS5.
+- Also seen: after failed connects, vision → pipe output stopped (`Failed to write event after 3
+  attempts`), i.e. plan item 1.1 (broken pipe never recovers). A service restart cleared it.
+
+### 3. Latency plan (agreed with Ido)
+Estimated budget before measuring: ~40 ms waiting for a frame, ~70–80 ms MediaPipe Holistic,
+~170 ms debounce (3 frames at ~11 FPS), a few ms pipe → Remote Play. ≈ 280 ms on the Pi vs the 150 ms target.
+Order of work:
+1. **Measure** per-stage latency (done, see step 4).
+2. Stop the duplicate MediaPipe inference in the dashboard video feed (`core/gestures.py` `get_current_frame`).
+3. Replace Holistic with something lighter (Pose-lite + face only when `mouth_open` is mapped,
+   or MediaPipe Tasks with the `jawOpen` blendshape). Measure both on the Pi.
+4. Separate capture thread, always process the newest frame; use the ISP to deliver a smaller frame.
+5. Time-based debounce + hysteresis instead of 3 fixed frames.
+6. Optional: AI HAT+ accelerator.
+
+### 4. Latency instrumentation (branch `perf/latency-instrumentation`, commit "perf: opt-in per-stage latency instrumentation")
+- `core/latency.py` (new): opt-in logger. Active only when env `PLAYABLE_LATENCY_LOG=<dir>` is set;
+  each process start creates `<dir>/run_YYYYMMDD_HHMMSS/` with `frames.csv`, `events.csv`, `meta.txt`.
+  Clock: `time.monotonic_ns()`.
+- `core/gestures.py`: capture via `capture_request()` (same frame as `capture_array()`, plus
+  metadata) to get libcamera `SensorTimestamp` (exposure start). Records t_req, t_cap, t_inf, pose found, frame_id.
+- `core/vision_sensor.py`: writes one `frames.csv` row per loop (adds t_dec after debounce);
+  logs `vision_write` events with the onset frame (start of the debounce run) and the confirm frame.
+- `pyremoteplay/pipe_reader.py`: logs `rp_read` (button parsed from pipe) and `rp_sent`
+  (`controller.button()` returned).
+- `debugging_utils/analyze_latency.py` (new, stdlib only): prints median/p95/min/max per stage and
+  processed FPS. Usage on the Pi: `venv/bin/python3 debugging_utils/analyze_latency.py latency_logs/<run>`.
+  Verified on synthetic data.
+- `.gitignore`: `latency_logs/`.
+- Deploy: push to GitHub failed (Mac has no GitHub credentials), so the commit was applied on the Pi
+  with `git format-patch | git am` on the same branch name.
+- Checked: SensorTimestamp is on the same clock as monotonic (exposure → Python 12–27 ms).
+
+### 5. First measurement (no gestures, PS5 not connected, ~12 s)
+| Stage | median | p95 |
+|---|---|---|
+| camera → Python | 19.5 ms | 25.3 ms |
+| waiting for frame | 0.9 ms | 1.2 ms |
+| MediaPipe Holistic | **101.8 ms** | 117.1 ms |
+| gesture decision | 0.1 ms | 0.1 ms |
+| processed FPS | **9.75** | |
+
+Conclusion: MediaPipe is almost the entire frame time. Dashboard video may have been open
+(possible duplicate inference), to be checked.
+
+### Next steps
+1. Ido: Connect to PS5 in the dashboard, close the dashboard tab, do 20 right elbow raises
+   (hold ~1 s, rest ~1 s) and 20 mouth opens. → analyze for debounce cost + full software latency.
+2. Same run with the dashboard video open → cost of the duplicate inference.
+3. Then fix step 2 of the plan (duplicate inference) on a new branch, measure again.
+4. Turn logging off when done: `sudo systemctl unset-environment PLAYABLE_LATENCY_LOG && sudo systemctl restart playable`.
+5. Push `perf/latency-instrumentation` to GitHub once auth is set up (`gh auth login`).

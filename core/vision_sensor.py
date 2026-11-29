@@ -12,6 +12,7 @@ from typing import Dict, Set, Optional
 from core.gestures import GestureDetector
 from core.mappings import GestureMapping
 from core.latency import LOG as LATENCY_LOG, now_ns
+from core.session_recorder import RECORDER as SESSION_RECORDER
 
 
 # Configure logging (if not already configured by main)
@@ -370,7 +371,8 @@ class VisionSensor:
         else:
             self._debounced_pressed.discard(button_name)
         t_write = now_ns()  # before the write: the reader can log first
-        self.write_button_event_with_retry(button_name, action)
+        if self.write_button_event_with_retry(button_name, action):
+            SESSION_RECORDER.on_event(button_name, action)  # therapist-ui: session data
         LATENCY_LOG.event('vision_write', button_name, action,
                           self._onset_frame.get(button_name, ''),
                           self._current_frame_id(), t_ns=t_write)
@@ -412,7 +414,8 @@ class VisionSensor:
 
             # Release any buttons that were held under the old config
             for button_name in list(self._debounced_pressed):
-                self.write_button_event_with_retry(button_name, 'release')
+                if self.write_button_event_with_retry(button_name, 'release'):
+                    SESSION_RECORDER.on_event(button_name, 'release')  # therapist-ui: session data
             self._debounced_pressed.clear()
 
             self._config_mtime = mtime
@@ -529,7 +532,8 @@ class VisionSensor:
                 else:
                     # Camera not available — release any held buttons
                     for button_name in list(self._debounced_pressed):
-                        self.write_button_event_with_retry(button_name, 'release')
+                        if self.write_button_event_with_retry(button_name, 'release'):
+                            SESSION_RECORDER.on_event(button_name, 'release')  # therapist-ui: session data
                     self._debounced_pressed.clear()
                     self._reset_debounce()
 

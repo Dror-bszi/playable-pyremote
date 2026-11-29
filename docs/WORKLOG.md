@@ -14,7 +14,7 @@ was done, why, and where to continue. Newest entries at the bottom of each day.
 - Latency logging is **ON** on the Pi until the next reboot
   (`systemctl set-environment PLAYABLE_LATENCY_LOG=/home/drorb/playable/latency_logs`).
 - Branch is committed on the Mac and the Pi but **not pushed to GitHub** (no GitHub auth on the Mac).
-- **Next:** reconnect PS5, record gesture runs (see "Next steps" at the bottom).
+- **Next:** see "Next steps" at the bottom.
 
 ### 1. Camera not detected at boot → fixed (hardware)
 - Service crashed on boot: `Failed to open camera 0: list index out of range`;
@@ -79,10 +79,39 @@ Order of work:
 Conclusion: MediaPipe is almost the entire frame time. Dashboard video may have been open
 (possible duplicate inference), to be checked.
 
+### 6. First gesture run (dashboard closed, PS5 connected, run_20261129_125237, ~10 min)
+Live mappings during the run: `right_elbow_raise → TRIANGLE`, `left_shoulder_shrug → CROSS`,
+`mouth_open → SQUARE` (Ido changed them in the dashboard). 112 vision events, 110 reached Remote Play.
+
+| Stage | median | p95 |
+|---|---|---|
+| camera → Python | 18.2 ms | 25.5 ms |
+| MediaPipe, **person in frame** | **112 ms** (8.9 FPS) | 126 ms |
+| MediaPipe, nobody in frame | 44 ms (22.8 FPS) | 79 ms |
+| debounce (onset frame → confirm frame) | **235 ms** | 256 ms |
+| pipe hop (vision write → PipeReader) | <0.1 ms | 0.5 ms |
+| Remote Play send (`controller.button()`) | 0.5 ms | 0.8 ms |
+| **software total** (exposure of first gesture frame → sent to PS5) | **373 ms** | 388 ms |
+
+Conclusions:
+- The total is ~2.5× the 150 ms target. It is almost all **debounce (235 ms) + MediaPipe on the confirm frame (~112 ms)**.
+  Debounce = 2 extra frames, and frames are slow (112 ms) when a person is in view, so the two problems multiply.
+- Pipe and Remote Play send are negligible (<2 ms). Network + PS5 + TV are not measured yet (needs the 240 fps video).
+- Possible false positives: `left_shoulder_shrug → CROSS` toggled press/release every ~350 ms around 13:00:28–30.
+  To check (threshold 0.05, no hysteresis).
+- Physical DualSense presses (CIRCLE, CROSS, OPTIONS) also show up as `rp_read` without a `vision_write`. Expected.
+
+### 7. Fix: analysis mismatched events (instrumentation bug, not a system bug)
+- First analysis showed ~700 ms "pipe hops". Cause: the PipeReader thread often logs `rp_read` a few µs
+  **before** the vision thread logs `vision_write` (stamped after the write returned), so the analyzer skipped
+  the true match and paired it with the next event ~700 ms later.
+- Fix: `vision_sensor.py` now stamps `vision_write` just before the write (`LATENCY_LOG.event(..., t_ns=t_write)`),
+  and `analyze_latency.py` accepts a read up to 5 ms before the write (for older runs). Re-analysis gave the table above.
+
 ### Next steps
-1. Ido: Connect to PS5 in the dashboard, close the dashboard tab, do 20 right elbow raises
-   (hold ~1 s, rest ~1 s) and 20 mouth opens. → analyze for debounce cost + full software latency.
-2. Same run with the dashboard video open → cost of the duplicate inference.
-3. Then fix step 2 of the plan (duplicate inference) on a new branch, measure again.
+1. Same gesture run with the dashboard video open → cost of the duplicate inference.
+2. Then fix step 2 of the plan (duplicate inference) on a new branch, measure again.
+3. Biggest wins after that: lighter model than Holistic (plan step 3) and time-based debounce (step 5),
+   since debounce × slow frames is ~2/3 of the 373 ms.
 4. Turn logging off when done: `sudo systemctl unset-environment PLAYABLE_LATENCY_LOG && sudo systemctl restart playable`.
 5. Push `perf/latency-instrumentation` to GitHub once auth is set up (`gh auth login`).

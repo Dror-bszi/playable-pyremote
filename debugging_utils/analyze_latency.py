@@ -114,7 +114,10 @@ def main():
             if idx in used or x["button"] != e["button"] or x["action"] != e["action"]:
                 continue
             t = int(x["t_ns"])
-            if t0 <= t < t0 + 1_000_000_000:
+            # The reader thread can log a message a few microseconds before the
+            # writer thread logs its own (older runs stamped the write after it
+            # returned), so allow a small negative window.
+            if t0 - 5_000_000 <= t < t0 + 1_000_000_000:
                 used.add(idx)
                 return t
         return None

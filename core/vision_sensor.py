@@ -321,10 +321,11 @@ class VisionSensor:
                 if (self._debounce_press[button_name] >= DEBOUNCE_PRESS_FRAMES
                         and button_name not in self._debounced_pressed):
                     self._debounced_pressed.add(button_name)
+                    t_write = now_ns()  # before the write: the reader can log first
                     self.write_button_event_with_retry(button_name, 'press')
                     LATENCY_LOG.event('vision_write', button_name, 'press',
                                       self._onset_frame.get(button_name, ''),
-                                      self._current_frame_id())
+                                      self._current_frame_id(), t_ns=t_write)
                     logger.info(f"Gesture activated: {button_name} "
                                 f"(confirmed over {DEBOUNCE_PRESS_FRAMES} frames)")
 
@@ -340,10 +341,11 @@ class VisionSensor:
                 if (self._debounce_release[button_name] >= DEBOUNCE_RELEASE_FRAMES
                         and button_name in self._debounced_pressed):
                     self._debounced_pressed.discard(button_name)
+                    t_write = now_ns()  # before the write: the reader can log first
                     self.write_button_event_with_retry(button_name, 'release')
                     LATENCY_LOG.event('vision_write', button_name, 'release',
                                       self._onset_frame.get(button_name, ''),
-                                      self._current_frame_id())
+                                      self._current_frame_id(), t_ns=t_write)
                     logger.info(f"Gesture deactivated: {button_name} "
                                 f"(absent for {DEBOUNCE_RELEASE_FRAMES} frames)")
 

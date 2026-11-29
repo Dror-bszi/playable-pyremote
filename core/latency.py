@@ -33,7 +33,7 @@ FRAME_FIELDS = [
 ]
 
 EVENT_FIELDS = [
-    "t_ns",
+    "t_ns",             # vision_write: just BEFORE the pipe write
     "stage",            # vision_write | rp_read | rp_sent
     "button",
     "action",
@@ -93,9 +93,10 @@ class _LatencyLog:
         if self.enabled:
             self.frames.write(row)
 
-    def event(self, stage, button, action, onset_frame="", confirm_frame=""):
+    def event(self, stage, button, action, onset_frame="", confirm_frame="", t_ns=None):
         if self.enabled:
-            self.events.write([now_ns(), stage, button, action, onset_frame, confirm_frame])
+            self.events.write([t_ns if t_ns is not None else now_ns(), stage, button,
+                               action, onset_frame, confirm_frame])
 
 
 LOG = _LatencyLog()

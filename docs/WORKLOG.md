@@ -175,8 +175,20 @@ Mappings this run: `mouth_open → CROSS`, `right_elbow_raise → CIRCLE`, `left
 - Note: the dashboard API accepts `mouth_open_minimum` 0.10–1.0 (`web/server.py:948`), which fits the new ratio scale.
 - 0.10 is a first guess, to be tuned with data.
 
+### 12. Blurry camera image (Ido noticed the dashboard feed is out of focus)
+- Code never enabled autofocus; libcamera's default is manual focus at LensPosition 1.0 (1 m).
+- Commit "fix: enable continuous autofocus on Camera Module 3; log lens position": `set_controls(AfMode=Continuous,
+  AfSpeed=Fast)` after `start()`, plus a `lens` column (dioptres) in `frames.csv`.
+- Result: AF runs (AfState 2 = focused) but always ends at **LensPosition 12.0** (~8 cm, near the macro end).
+- Direct test (app stopped ~20 s): photos at lens 1.0 (default) and 12.0 are **equally blurry** over the whole frame.
+  If the lens were working, 1.0 would look much sharper than 12.0. So the image does not respond to the lens position.
+  Suspect something on the lens (protective film, fingerprint or smudge, maybe from reseating the cable this
+  morning) or a stuck focus motor. Asked Ido to check and clean the lens.
+- If AF still misbehaves after cleaning: use a fixed LensPosition for play distance (~0.4–0.5 = 2–2.5 m) instead of continuous AF.
+
 ### Next steps
-0. Ido repeats the mouth test (play distance + ~1 m) → check ratio values for open vs closed and tune `mouth_open_minimum`.
+0. Ido checks and cleans the camera lens → re-run the focus test (2 photos + AF cycle).
+1. Ido repeats the mouth test (play distance + ~1 m) → check ratio values for open vs closed and tune `mouth_open_minimum`.
    Then play and confirm mouth_open works; ask how the speed felt. Decide whether to merge `perf/pose-plus-facemesh`.
 1. ~~Lighter model than Holistic~~ (done in step 9, pending play test). Optional later: FaceLandmarker
    (MediaPipe Tasks) `jawOpen` score for mouth_open, if lip-gap proves unreliable.

@@ -138,8 +138,28 @@ Ido preferred: change the app directly, play, then compare with the logs (instea
 - Waiting for: a play session with gestures → compare debounce, software total, and check mouth_open
   and the other gestures still trigger correctly (no new false presses).
 
+### 10. Play test with Pose + FaceMesh (run_20261129_135730, ~7 min, dashboard video open)
+Mappings this run: `mouth_open → CROSS`, `right_elbow_raise → CIRCLE`, `left_elbow_raise → TRIANGLE`.
+
+| | Holistic (run_125237, dashboard closed) | **Pose + FaceMesh** (run_135730, dashboard open) |
+|---|---|---|
+| MediaPipe per frame, median / p95 | 117 / 126 ms | **49 / 61 ms** |
+| processed FPS | 8.9 | **19.4** |
+| debounce, median / p95 | 237 / 254 ms | **107 / 126 ms** |
+| **software total**, median / p95 | **375 / 391 ms** | **177 / 202 ms** |
+| events reaching Remote Play | 186/186 | 170/170 |
+
+- **−53% software latency** (375 → 177 ms). Pipe + send still <2 ms.
+- mouth_open still works through FaceMesh (41 presses).
+- Watch item: many short holds in the new run (press → release < 250 ms: CIRCLE 10/24, CROSS 18/41;
+  old run had 0). Two possible causes: (a) Ido's own movements, or (b) brief detection drops now release
+  the button faster, because the 3-frame release debounce is ~100 ms instead of ~350 ms. Need Ido's feedback.
+  Either way, hysteresis + time-based release in the debounce step should handle (b).
+- Note: elbow raise = `is_raised OR (moving_up AND above shoulder)`; the `moving_up` part compares
+  per-frame deltas with `delta_threshold`, so it gets weaker at higher FPS. To be made per-second in the debounce step.
+
 ### Next steps
-0. **Ido plays with the new model** (run `run_20261129_135730`), then analyze vs run_20261129_125237.
+0. Ask Ido how it felt (faster? missed or extra presses?). Decide whether to merge `perf/pose-plus-facemesh`.
 1. ~~Lighter model than Holistic~~ (done in step 9, pending play test). Optional later: FaceLandmarker
    (MediaPipe Tasks) `jawOpen` score for mouth_open, if lip-gap proves unreliable.
 2. **Time-based debounce + hysteresis** (plan step 5): debounce is ~237 ms. Together, 1+2 are ~95% of the 375 ms.

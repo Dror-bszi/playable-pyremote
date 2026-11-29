@@ -186,12 +186,34 @@ Mappings this run: `mouth_open → CROSS`, `right_elbow_raise → CIRCLE`, `left
   morning) or a stuck focus motor. Asked Ido to check and clean the lens.
 - If AF still misbehaves after cleaning: use a fixed LensPosition for play distance (~0.4–0.5 = 2–2.5 m) instead of continuous AF.
 
+### 13. Lens cleaned → image sharp; play session (run_20261129_141321, ~7 min, PS5 connected)
+- Ido cleaned the lens. Dashboard image now sharp. Ido: "it runs really good".
+- Correction to step 12: AF still settles at LensPosition ~12.0 with a sharp image, so on this module 12.0 is **not**
+  "8 cm". The control range reported is 0–32, so the scale differs from the stock IMX708 (maybe a third-party AF module).
+  The blur was the dirty lens, not the focus setting. Continuous AF stays on.
+- Mappings: `mouth_open → CROSS`, `right_elbow_raise → CIRCLE`, `left_elbow_raise → TRIANGLE`, `right_shoulder_shrug → SQUARE` (added during the session).
+
+| | value |
+|---|---|
+| processed FPS | 19.6 |
+| MediaPipe median / p95 | 47.6 / 61.0 ms |
+| pose found / face found | 93% / 92% |
+| debounce median / p95 | 106 / 122 ms |
+| **software total** median / p95 | **176 / 199 ms** (n=497) |
+| events reaching Remote Play | 502/502 |
+
+- mouth_open now fires at play distance. Face height 0.15–0.23 of the image. Mouth ratio: median 0.010 (closed),
+  p99 0.139, max 0.248.
+- **Problem found: mouth_open flickers.** CROSS: 145 presses, 79 held < 250 ms, 39 re-pressed < 400 ms after a
+  release. The ratio hovers around the 0.10 threshold (p90 0.082), so the button toggles. Elbow and shrug are much
+  cleaner (CIRCLE 18/75 short, 1 quick re-press; SQUARE 8/48, 1; TRIANGLE 1/19, 0).
+  → Needs **hysteresis** (press at e.g. 0.10, release only below e.g. 0.06) + a minimum hold time. This is the next step.
+- Instrumentation edge case: one event had debounce = 23 s (onset frame went stale, probably across no-pose frames
+  or the mapping change). Median and p95 are unaffected. To fix in the analyzer or onset tracking.
+
 ### Next steps
-0. Ido checks and cleans the camera lens → re-run the focus test (2 photos + AF cycle).
-1. Ido repeats the mouth test (play distance + ~1 m) → check ratio values for open vs closed and tune `mouth_open_minimum`.
-   Then play and confirm mouth_open works; ask how the speed felt. Decide whether to merge `perf/pose-plus-facemesh`.
-1. ~~Lighter model than Holistic~~ (done in step 9, pending play test). Optional later: FaceLandmarker
-   (MediaPipe Tasks) `jawOpen` score for mouth_open, if lip-gap proves unreliable.
-2. **Time-based debounce + hysteresis** (plan step 5): debounce is ~237 ms. Together, 1+2 are ~95% of the 375 ms.
-3. Turn logging off when done: `sudo systemctl unset-environment PLAYABLE_LATENCY_LOG && sudo systemctl restart playable`.
-4. Push `perf/latency-instrumentation` to GitHub once auth is set up (`gh auth login`).
+0. **Debounce rework** on a new branch: hysteresis per gesture (separate press/release thresholds), time-based
+   confirm (ms instead of 3 frames), minimum hold before release. Measure flicker + latency before/after.
+1. Merge into `main` once the debounce is in (chain: main ← perf/latency-instrumentation ← perf/pose-plus-facemesh).
+2. Turn logging off when done: `sudo systemctl unset-environment PLAYABLE_LATENCY_LOG && sudo systemctl restart playable`.
+3. Push the branches to GitHub once auth is set up (`gh auth login`).

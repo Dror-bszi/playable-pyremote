@@ -22,7 +22,7 @@ class GestureMapping:
         self.thresholds = {
             'delta_threshold': 0.03,
             'shrug_minimum': 0.05,
-            'mouth_open_minimum': 0.02,
+            'mouth_open_minimum': 0.10,
             'raise_minimum': 0.10
         }
         
@@ -190,7 +190,7 @@ class GestureMapping:
             delta_threshold: Speed of movement threshold
             raise_minimum: Range of movement threshold
             shrug_minimum: Shoulder height asymmetry threshold for shrug gestures
-            mouth_open_minimum: Normalized nose-to-mouth threshold for mouth open
+            mouth_open_minimum: Inner-lip gap / face height threshold for mouth open
         """
         if delta_threshold is not None:
             if not 0.01 <= delta_threshold <= 2.0:
@@ -226,7 +226,7 @@ class GestureMapping:
             'thresholds': {
                 'delta_threshold': 0.03,
                 'shrug_minimum': 0.05,
-                'mouth_open_minimum': 0.02,
+                'mouth_open_minimum': 0.10,
                 'raise_minimum': 0.10
             },
             'mappings': {

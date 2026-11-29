@@ -6,7 +6,26 @@ import cv2
 import mediapipe as mp
 import numpy as np
 from typing import Optional, List, Tuple
+import logging
+import os
 import time
+
+from core.latency import LOG as LATENCY_LOG, now_ns
+
+logger = logging.getLogger(__name__)
+
+# Which MediaPipe models run on each frame:
+#   pose_face (default) - Pose-lite every frame; FaceMesh only while mouth_open is mapped
+#   holistic            - previous behaviour: Holistic (pose + face + hands) every frame
+# Roll back without a code change:
+#   sudo systemctl set-environment PLAYABLE_VISION_MODEL=holistic && sudo systemctl restart playable
+VISION_MODEL = os.environ.get("PLAYABLE_VISION_MODEL", "pose_face").strip().lower()
+
+# Hysteresis: a gesture turns ON when its measure passes the threshold, and only
+# turns OFF again when it falls below RELEASE_RATIO x threshold. Stops the
+# button toggling while the measure hovers around the threshold
+# (2026-11-29: mouth_open toggled 145 times in 7 min with a single threshold).
+RELEASE_RATIO = 0.6
 
 
 class GestureDetector:
@@ -32,15 +51,44 @@ class GestureDetector:
         except Exception as e:
             raise RuntimeError(f"Failed to open camera {camera_index}: {e}")
 
-        # Initialize MediaPipe Holistic (pose + face mesh in one pass)
-        # model_complexity=0 is fastest — important for RPi5 real-time performance
-        self.mp_pose = mp.solutions.pose      # kept for PoseLandmark enums and POSE_CONNECTIONS
+        # Camera Module 3 (IMX708) has autofocus, but libcamera leaves it off by
+        # default, so the lens sat at a fixed position and the patient was blurry.
+        # Continuous AF keeps whoever is in front of the camera sharp.
+        # Cameras without AF reject these controls; that is fine.
+        try:
+            from libcamera import controls
+            self._picam.set_controls({
+                "AfMode": controls.AfModeEnum.Continuous,
+                "AfSpeed": controls.AfSpeedEnum.Fast,
+            })
+            logger.info("Camera autofocus: continuous")
+        except Exception as e:
+            logger.warning(f"Camera autofocus not enabled: {e}")
+
+        # MediaPipe models. model_complexity=0 is fastest — important on the RPi5.
+        self.mp_pose = mp.solutions.pose      # PoseLandmark enums and POSE_CONNECTIONS
         self.mp_drawing = mp.solutions.drawing_utils
-        self.holistic = mp.solutions.holistic.Holistic(
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
-            model_complexity=0
-        )
+        self.vision_model = VISION_MODEL if VISION_MODEL in ("pose_face", "holistic") else "pose_face"
+        self.holistic = None
+        self.pose = None
+        self.face_mesh = None
+        if self.vision_model == "holistic":
+            self.holistic = mp.solutions.holistic.Holistic(
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5,
+                model_complexity=0
+            )
+        else:
+            self.pose = mp.solutions.pose.Pose(
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5,
+                model_complexity=0
+            )
+            # FaceMesh is created lazily, the first time mouth_open is mapped.
+        # Set by detect_gestures(): run the face model only when a mapped gesture needs it.
+        self.need_face = True
+        logger.info(f"Vision model: {self.vision_model}")
+        LATENCY_LOG.note("vision_model", self.vision_model)
 
         # State tracking
         self.previous_landmarks = None
@@ -49,12 +97,21 @@ class GestureDetector:
         self.current_face_landmarks = None    # face mesh landmarks (468 points)
         self.last_frame_time = time.time()
 
+        # Gestures currently ON (hysteresis state, see _hysteresis)
+        self._gesture_on = set()
+
+        # Latency instrumentation (see core/latency.py)
+        self.frame_id = 0
+        self.last_timing = None
+        self._last_sensor_ts = ""
+        self._last_lens = ""
+
         # Detection thresholds
         self.thresholds = {
             'delta_threshold': 0.03,  # Speed of movement
             'raise_minimum': 0.10,    # Range of movement
             'shrug_minimum': 0.05,    # Shoulder height asymmetry for shrug
-            'mouth_open_minimum': 0.02  # Lip-gap (lower_lip.y - upper_lip.y) via face mesh
+            'mouth_open_minimum': 0.10  # Inner-lip gap / face height (see mouth_ratio)
         }
 
     # ------------------------------------------------------------------
@@ -71,9 +128,46 @@ class GestureDetector:
         if not self._camera_started:
             return None
         try:
-            return self._picam.capture_array()
+            # Same as capture_array(), but also gives us the frame metadata
+            # (SensorTimestamp = exposure start) for latency measurement.
+            request = self._picam.capture_request()
+            try:
+                frame = request.make_array("main")
+                metadata = request.get_metadata()
+                self._last_sensor_ts = metadata.get("SensorTimestamp", "")
+                self._last_lens = metadata.get("LensPosition", "")
+            finally:
+                request.release()
+            return frame
         except Exception:
             return None
+
+    def _run_models(self, rgb_frame: np.ndarray):
+        """
+        Run the configured MediaPipe model(s) on one RGB frame.
+
+        Returns:
+            (pose_landmarks, face_landmarks); either may be None.
+            Face landmarks are image-normalized in both modes, so the
+            mouth_open threshold means the same thing in both.
+        """
+        if self.holistic is not None:
+            results = self.holistic.process(rgb_frame)
+            return results.pose_landmarks, results.face_landmarks
+
+        pose_landmarks = self.pose.process(rgb_frame).pose_landmarks
+        face_landmarks = None
+        if self.need_face:
+            if self.face_mesh is None:
+                self.face_mesh = mp.solutions.face_mesh.FaceMesh(
+                    max_num_faces=1,
+                    refine_landmarks=False,
+                    min_detection_confidence=0.5,
+                    min_tracking_confidence=0.5
+                )
+            faces = self.face_mesh.process(rgb_frame).multi_face_landmarks
+            face_landmarks = faces[0] if faces else None
+        return pose_landmarks, face_landmarks
 
     # ------------------------------------------------------------------
     # Public API
@@ -86,22 +180,41 @@ class GestureDetector:
         Returns:
             Pose landmarks if detected, None otherwise
         """
+        t_req = now_ns()
         rgb_frame = self._capture_rgb()
         if rgb_frame is None:
+            self.last_timing = None
             return None
+        t_cap = now_ns()
+        self.frame_id += 1
 
         # Store BGR copy for OpenCV drawing / web feed
         self.current_frame = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
 
         # Picamera2 delivers RGB888 — pass directly to MediaPipe (no conversion needed)
-        results = self.holistic.process(rgb_frame)
+        pose_landmarks, face_landmarks = self._run_models(rgb_frame)
+        self.last_timing = {
+            "frame_id": self.frame_id,
+            "sensor_ts_ns": self._last_sensor_ts,
+            "t_req_ns": t_req,
+            "t_cap_ns": t_cap,
+            "t_inf_ns": now_ns(),
+            "pose": 1 if pose_landmarks else 0,
+            "face": (1 if face_landmarks else 0) if (self.need_face or self.holistic) else "",
+            "lip_gap": (round(face_landmarks.landmark[14].y - face_landmarks.landmark[13].y, 4)
+                        if face_landmarks else ""),
+            "face_h": (round(face_landmarks.landmark[152].y - face_landmarks.landmark[10].y, 4)
+                       if face_landmarks else ""),
+            "lens": (round(self._last_lens, 2) if isinstance(self._last_lens, (int, float))
+                     else ""),
+        }
 
         # Always update face landmarks (may be None if face not visible)
-        self.current_face_landmarks = results.face_landmarks
+        self.current_face_landmarks = face_landmarks
 
-        if results.pose_landmarks:
-            self.current_landmarks = results.pose_landmarks
-            return results.pose_landmarks
+        if pose_landmarks:
+            self.current_landmarks = pose_landmarks
+            return pose_landmarks
 
         return None
 
@@ -141,9 +254,9 @@ class GestureDetector:
             rgb_frame = self._capture_rgb()
             if rgb_frame is None:
                 return None
-            results = self.holistic.process(rgb_frame)
+            pose_landmarks, _ = self._run_models(rgb_frame)
             frame_to_use = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
-            landmarks_to_use = results.pose_landmarks if results.pose_landmarks else None
+            landmarks_to_use = pose_landmarks
         else:
             frame_to_use = self.current_frame.copy()
             landmarks_to_use = self.current_landmarks
@@ -240,9 +353,16 @@ class GestureDetector:
         """
         detected_events = []
 
+        # Only pay for the face model when a mapped gesture uses it
+        self.need_face = "mouth_open" in mappings
+
         # Process current frame
         landmarks = self.process_frame()
         if landmarks is None:
+            # Tracking lost: report every mapped gesture as absent, so held buttons
+            # are released by the debounce (was: return [] -> button stuck pressed).
+            self._gesture_on.clear()
+            detected_events = [(button, 'release') for button in mappings.values()]
             # No pose detected - this is normal if person not in frame
             # Log occasionally to help debugging
             if not hasattr(self, '_pose_detection_counter'):
@@ -275,10 +395,10 @@ class GestureDetector:
             gesture_detected = False
 
             if gesture_name == "left_elbow_raise":
-                gesture_detected = self._check_elbow_raise(LEFT_ELBOW, LEFT_SHOULDER)
+                gesture_detected = self._check_elbow_raise(LEFT_ELBOW, LEFT_SHOULDER, gesture_name)
 
             elif gesture_name == "right_elbow_raise":
-                gesture_detected = self._check_elbow_raise(RIGHT_ELBOW, RIGHT_SHOULDER)
+                gesture_detected = self._check_elbow_raise(RIGHT_ELBOW, RIGHT_SHOULDER, gesture_name)
 
             elif gesture_name == "left_arm_forward":
                 gesture_detected = self._check_arm_forward(LEFT_WRIST)
@@ -306,7 +426,21 @@ class GestureDetector:
 
         return detected_events
 
-    def _check_elbow_raise(self, elbow_id: int, shoulder_id: int) -> bool:
+    def _hysteresis(self, gesture: str, value: float, threshold: float) -> bool:
+        """
+        Threshold with hysteresis: ON above `threshold`, stays ON until the value
+        drops below RELEASE_RATIO * threshold.
+        """
+        limit = threshold * RELEASE_RATIO if gesture in self._gesture_on else threshold
+        on = value > limit
+        if on:
+            self._gesture_on.add(gesture)
+        else:
+            self._gesture_on.discard(gesture)
+        return on
+
+    def _check_elbow_raise(self, elbow_id: int, shoulder_id: int,
+                           gesture: str = "elbow_raise") -> bool:
         """
         Check if elbow is raised above shoulder.
 
@@ -328,7 +462,7 @@ class GestureDetector:
         vertical_diff = shoulder.y - elbow.y
 
         # Check if elbow is currently raised (position check)
-        is_raised = vertical_diff > self.thresholds['raise_minimum']
+        is_raised = self._hysteresis(gesture, vertical_diff, self.thresholds['raise_minimum'])
 
         # If we have previous frame, also check for upward movement
         if self.previous_landmarks is not None:
@@ -427,29 +561,47 @@ class GestureDetector:
         else:
             diff = left_sh.y - right_sh.y
 
-        return diff > self.thresholds['shrug_minimum']
+        return self._hysteresis(f"{shrug_side}_shoulder_shrug", diff,
+                                self.thresholds['shrug_minimum'])
 
     def _check_mouth_open(self) -> bool:
         """
-        Detect when mouth is open using Holistic face mesh landmarks.
+        Detect when mouth is open using face mesh landmarks (Holistic or FaceMesh).
 
-        Uses the vertical distance between upper inner lip (landmark 13)
-        and lower inner lip (landmark 14).  Y increases downward, so the
-        gap is positive and grows as the jaw drops.  No normalization
-        needed — face mesh coordinates are already face-scale invariant.
+        Uses mouth_ratio(): the inner-lip gap divided by face height, so
+        the threshold works the same near and far from the camera.
 
         Returns:
             True if gesture detected
         """
-        if self.current_face_landmarks is None:
+        ratio = self.mouth_ratio(self.current_face_landmarks)
+        if ratio is None:
+            self._gesture_on.discard("mouth_open")
             return False
+        return self._hysteresis("mouth_open", ratio, self.thresholds['mouth_open_minimum'])
 
-        upper_lip = self.current_face_landmarks.landmark[13]
-        lower_lip = self.current_face_landmarks.landmark[14]
+    @staticmethod
+    def mouth_ratio(face_landmarks) -> Optional[float]:
+        """
+        Mouth opening as a fraction of face height.
 
-        lip_gap = lower_lip.y - upper_lip.y
+        gap    = lower inner lip (14).y - upper inner lip (13).y
+        height = chin (152).y - forehead (10).y
+        Landmarks are normalized to the IMAGE height, so the raw gap shrinks
+        when the patient stands farther back (2026-11-29: ~0.10 at ~1 m vs
+        ~0.008 at play distance for the same open mouth). Dividing by face
+        height removes the distance. Y grows downward.
 
-        return lip_gap > self.thresholds['mouth_open_minimum']
+        Returns:
+            gap / height, or None if no face or a degenerate face box.
+        """
+        if face_landmarks is None:
+            return None
+        lm = face_landmarks.landmark
+        height = lm[152].y - lm[10].y
+        if height < 1e-3:
+            return None
+        return (lm[14].y - lm[13].y) / height
 
     def cleanup(self):
         """Release camera and MediaPipe resources."""
@@ -460,12 +612,14 @@ class GestureDetector:
             except Exception:
                 pass
             self._camera_started = False
-        if hasattr(self, 'holistic') and self.holistic:
-            try:
-                self.holistic.close()
-            except Exception:
-                pass
-            self.holistic = None
+        for name in ("holistic", "pose", "face_mesh"):
+            model = getattr(self, name, None)
+            if model:
+                try:
+                    model.close()
+                except Exception:
+                    pass
+                setattr(self, name, None)
 
     def __del__(self):
         """Ensure cleanup on deletion."""

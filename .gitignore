@@ -38,3 +38,4 @@ run.log*
 
 # PSN OAuth tokens - secrets, never commit
 config/psn_tokens.json
+latency_logs/

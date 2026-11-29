@@ -7,6 +7,11 @@ from typing import Optional
 
 _LOGGER = logging.getLogger(__name__)
 
+try:  # PlayAble latency instrumentation (no-op unless PLAYABLE_LATENCY_LOG is set)
+    from core.latency import LOG as LATENCY_LOG
+except ImportError:  # library used outside the PlayAble app
+    LATENCY_LOG = None
+
 
 class PipeReader:
     """Reads from Named Pipe and forwards commands to Controller."""
@@ -68,7 +73,15 @@ class PipeReader:
                         try:
                             message = self._parse_message(pipe)
                             if message:
+                                log_it = (LATENCY_LOG is not None and LATENCY_LOG.enabled
+                                          and message['type'] == 'button')
+                                if log_it:
+                                    LATENCY_LOG.event('rp_read', message['button'],
+                                                      message['action'])
                                 self._forward_to_controller(message)
+                                if log_it:
+                                    LATENCY_LOG.event('rp_sent', message['button'],
+                                                      message['action'])
                                 consecutive_errors = 0  # Reset on successful message
                         except Exception as msg_error:
                             consecutive_errors += 1

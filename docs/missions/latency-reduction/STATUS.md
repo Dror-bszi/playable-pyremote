@@ -7,7 +7,7 @@
 | Code branch | `feature/latency-reduction` |
 | Report sections | Latency and FPS targets (median latency t0→t4 < 250 ms, ≥ 15 processed fps); latency budget and model comparison. Section numbers TBD |
 | State | 🔄 in progress, paused until the Pi has a cooler |
-| Last update | 2026-11-29 by Ido (Claude session) |
+| Last update | 2026-11-29 15:30 by Ido (Claude session) |
 | Last code commit | `36dbdc4` on `feature/latency-reduction` (pushed: yes) |
 
 ## 1. Goal and definition of done
@@ -50,8 +50,8 @@
   `config/ps5_config.json`, uncommitted on purpose (live config).
 - On the Pi: latency runs in `~/playable/latency_logs/` (git-ignored): run_20261129_125237 (Holistic),
   run_20261129_135730 (Pose+FaceMesh), run_20261129_140700 (mouth test), run_20261129_141321 (sharp image, last session).
-- The Pi's checkout is on the old local branch `perf/pose-plus-facemesh` (same code, different hashes).
-  On next boot, switch it to `feature/latency-reduction` from GitHub.
+- The Pi is on `feature/latency-reduction` at `36dbdc4` (switched 2026-11-29 15:26). Old local branches
+  `perf/latency-instrumentation` and `perf/pose-plus-facemesh` are still on the Pi, unused, not deleted.
 
 ## 5. Next step
 After the Active Cooler is installed: boot the Pi, check `vcgencmd measure_temp` and `vcgencmd get_throttled` under load,
@@ -68,6 +68,8 @@ If the cooler is not here yet: start step 8 in `core/vision_sensor.py` `process_
 | 2026-11-29 | Continuous autofocus on | AF was never enabled |
 | 2026-11-29 | Dashboard duplicate-inference fix dropped | Measured: not a per-frame cost |
 | 2026-11-29 | Work tracked here (mission STATUS) instead of `docs/WORKLOG.md` | Team mission-sync rule; full log moved to §11 |
+| 2026-11-29 | Keep feature branches; merge into `main` only when the mission is fully finished | Ido, after discussing branches vs main |
+| 2026-11-29 | Stay on Wi-Fi (no Ethernet), no TV Game Mode for now | Ido's choice; record the TV and its settings when measuring end-to-end |
 
 ## 7. Open questions and blockers
 - [ ] ⛔ Pi overheats without a cooler (throttles to 1.5 GHz). Active Cooler arrives next week. Ido
@@ -101,6 +103,7 @@ vcgencmd measure_temp; vcgencmd get_throttled; vcgencmd measure_clock arm
 ## 10. Session log
 | Date | Who | What was done | Commit |
 |---|---|---|---|
+| 2026-11-29 15:30 | Ido + Claude | Pi switched to `feature/latency-reduction` from GitHub (live config kept). Still no cooler: 85.1 °C, throttled at 1.5 GHz after 8 min | `36dbdc4` |
 | 2026-11-29 | Ido + Claude | Camera reseated; PS5 connect fixed (PS5 was on a Guest user); instrumentation; Holistic → Pose+FaceMesh (375 → 176 ms); mouth_open fix; autofocus; lens cleaned; overheating found, Pi shut down | `36dbdc4` |
 
 ## 11. Detailed log (moved from docs/WORKLOG.md)
@@ -181,6 +184,11 @@ LensPosition range is 0–32, so 12.0 is not 8 cm). Session run_20261129_141321 
 right_elbow_raise → CIRCLE, left_elbow_raise → TRIANGLE, right_shoulder_shrug → SQUARE): 19.6 FPS, MediaPipe 47.6/61.0 ms,
 pose/face found 93%/92%, debounce 106/122 ms, **software total 176/199 ms**, 502/502 delivered. Mouth ratio: closed
 median 0.010, p99 0.139, max 0.248; face height 0.15–0.23. mouth_open flicker (see §3).
+
+**15. Pi back on (15:16), switched to GitHub branch.** No cooler yet: 85.1 °C after 8 min, `get_throttled` = `0xe0006`
+(frequency capped + throttled now), 1.5 GHz. Pi switched from the local `perf/pose-plus-facemesh` to
+`feature/latency-reduction` @ `36dbdc4` from GitHub. Live `config/mappings.json` / `ps5_config.json` backed up and restored.
+App restarted: `pose_face`, continuous AF. Latency logging off.
 
 **14. Overheating.** 84.5 °C, `get_throttled` = `0xe0008`, ARM 1.5 GHz instead of 2.4 GHz, no fan. **All numbers
 above were measured while throttled.** Active Cooler ordered. Pi shut down cleanly; latency logging is off after reboot.

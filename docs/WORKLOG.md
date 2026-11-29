@@ -123,8 +123,24 @@ Conclusion: the video feed costs only ~5% FPS / ~9 ms (JPEG encoding + drawing i
 `current_frame is None` (before the first processed frame). Plan step 2 is dropped (cleanup only, as the
 Nov-15 plan item 3.5 already said).
 
+### 9. Pose-lite + on-demand FaceMesh instead of Holistic (branch `perf/pose-plus-facemesh`, off the instrumentation branch)
+Ido preferred: change the app directly, play, then compare with the logs (instead of a separate benchmark script).
+- `core/gestures.py`: new `_run_models()`. Default `pose_face` mode runs `mp.solutions.pose.Pose(model_complexity=0)`
+  every frame and `mp.solutions.face_mesh.FaceMesh(max_num_faces=1)` only while `mouth_open` is mapped
+  (`detect_gestures` sets `need_face`). Hands are no longer run at all. Lip landmarks 13/14 stay
+  image-normalized, so `mouth_open_minimum` (0.02) keeps its meaning.
+- **Rollback switch:** `sudo systemctl set-environment PLAYABLE_VISION_MODEL=holistic && sudo systemctl restart playable`
+  (`unset-environment` to go back). The active model is logged at startup and written to the run's `meta.txt`;
+  `analyze_latency.py` prints it.
+- MediaPipe on the Pi: 0.10.14.
+- First 14 s after restart (person in view, no gestures, mouth_open mapped so FaceMesh running):
+  inference **43 ms median / 56 ms p95, 21.5 FPS** vs Holistic 117 ms / 8.9 FPS.
+- Waiting for: a play session with gestures → compare debounce, software total, and check mouth_open
+  and the other gestures still trigger correctly (no new false presses).
+
 ### Next steps
-1. **Lighter model than Holistic** (plan step 3): benchmark on the Pi, person in frame: Holistic vs Pose-lite
+0. **Ido plays with the new model** (run `run_20261129_135730`), then analyze vs run_20261129_125237.
+1. ~~Lighter model than Holistic~~ (done in step 9, pending play test). Optional later: FaceLandmarker `jawOpen` (plan step 3): benchmark on the Pi, person in frame: Holistic vs Pose-lite
    vs Pose-lite + FaceLandmarker (`jawOpen`) for mouth_open. MediaPipe is ~117 ms of every frame.
 2. **Time-based debounce + hysteresis** (plan step 5): debounce is ~237 ms. Together, 1+2 are ~95% of the 375 ms.
 3. Turn logging off when done: `sudo systemctl unset-environment PLAYABLE_LATENCY_LOG && sudo systemctl restart playable`.

@@ -39,3 +39,6 @@ run.log*
 # PSN OAuth tokens - secrets, never commit
 config/psn_tokens.json
 latency_logs/
+
+# therapist-ui: local session database (patient data, never commit)
+data/

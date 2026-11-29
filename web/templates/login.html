@@ -1,0 +1,14 @@
+{% extends "auth_base.html" %}
+{% block title %}Sign in – PlayAble{% endblock %}
+{% block content %}
+<h2>Therapist sign-in</h2>
+<form method="post" class="auth-form">
+    <label for="username">Username</label>
+    <input type="text" id="username" name="username" value="{{ username }}" autocomplete="username" autofocus required>
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" autocomplete="current-password" required>
+    {% if error %}<div class="message error">{{ error }}</div>{% endif %}
+    <button type="submit" class="btn btn-primary">Sign in</button>
+</form>
+<p class="auth-hint">No account? Ask an admin therapist to add you.</p>
+{% endblock %}

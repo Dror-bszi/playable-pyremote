@@ -1,0 +1,73 @@
+{% extends "auth_base.html" %}
+{% block title %}Patient {{ patient.patient_key }} – PlayAble{% endblock %}
+{% block content %}
+{% include "_nav.html" %}
+<h2>Patient <span class="patient-key">{{ patient.patient_key }}</span></h2>
+{% if just_created %}
+<div class="message success">New patient created. Key: <strong>{{ patient.patient_key }}</strong> — write it down, you need it to open this patient.</div>
+{% endif %}
+<p class="auth-hint">Created {{ patient.created_at[:10] }}{% if created_by %} by {{ created_by }}{% endif %}.</p>
+
+<h2 style="margin-top:22px;">Movements and buttons</h2>
+<p class="auth-hint">Choose a button for each movement this patient will practise (usually two). Each movement needs its own button, so the reps can be counted per movement.</p>
+<form method="post" class="auth-form">
+    <table class="auth-table">
+        <thead><tr><th>Movement</th><th>Button</th></tr></thead>
+        <tbody>
+        {% for m, label in labels.items() %}
+            <tr>
+                <td><label for="button_{{ m }}" style="font-weight:400;margin:0;">{{ label }}</label></td>
+                <td>
+                    <select id="button_{{ m }}" name="button_{{ m }}" class="patient-select">
+                        <option value="">— not used —</option>
+                        {% for b in buttons %}
+                        <option value="{{ b }}" {% if movements.get(m) == b %}selected{% endif %}>{{ b }}</option>
+                        {% endfor %}
+                    </select>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% if error %}<div class="message error">{{ error }}</div>{% endif %}
+    {% if message %}<div class="message success">{{ message }}</div>{% endif %}
+    <button type="submit" class="btn btn-primary">Save movements</button>
+</form>
+
+<h2 style="margin-top:28px;">Start a session</h2>
+{% if session_running %}
+<div class="message" style="background:#e3f2fd;color:#0d47a1;border-left:4px solid #0d47a1;">A session is running. <a href="{{ url_for('sessions.live') }}">Open it</a></div>
+{% elif not movements_saved %}
+<p class="auth-hint">Save at least one movement above to start a session.</p>
+{% else %}
+<form method="post" action="{{ url_for('sessions.start_session', key=patient.patient_key) }}" class="auth-form">
+    <label for="minutes">Length (minutes)</label>
+    <input type="text" id="minutes" name="minutes" value="20" inputmode="numeric" style="max-width:120px;">
+    <p class="auth-hint" style="margin-top:4px;">Goal per movement (optional, number of reps):</p>
+    <table class="auth-table" style="margin:0;">
+        {% for m, b in movements_saved.items() %}
+        <tr><td>{{ labels.get(m, m) }} ({{ b }})</td><td><input type="text" name="goal_{{ m }}" inputmode="numeric" placeholder="–" style="max-width:90px;"></td></tr>
+        {% endfor %}
+    </table>
+    {% if start_error %}<div class="message error">{{ start_error }}</div>{% endif %}
+    <button type="submit" class="btn btn-success">▶ Start session</button>
+    <p class="auth-hint">Starting writes this patient's movements and buttons to the game settings. Then open <b>/play</b> on the patient's screen.</p>
+</form>
+{% endif %}
+
+<h2 style="margin-top:28px;">Sessions</h2>
+{% if sessions %}
+<table class="auth-table">
+    <thead><tr><th>Date</th><th>Total reps</th><th>How it ended</th><th></th></tr></thead>
+    <tbody>
+    {% for s in sessions|reverse %}
+        <tr><td>{{ s.started_at[:16]|replace('T', ' ') }}</td><td>{{ s.total_reps }}</td>
+            <td>{{ {'time_up': 'Time up', 'patient_finished': 'Patient finished', 'therapist_ended': 'Therapist ended', 'crash': 'Restarted'}.get(s.end_reason, 'Running') }}</td>
+            <td>{% if s.ended_at %}<a href="{{ url_for('sessions.summary_page', session_id=s.id) }}">Summary</a>{% else %}<a href="{{ url_for('sessions.live') }}">Live</a>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="auth-hint">No sessions yet.</p>
+{% endif %}
+{% endblock %}

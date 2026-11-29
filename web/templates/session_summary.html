@@ -1,0 +1,63 @@
+{% extends "auth_base.html" %}
+{% block title %}Session summary – {{ s.patient_key }} – PlayAble{% endblock %}
+{% block container_class %}wide{% endblock %}
+{% block content %}
+{% include "_nav.html" %}
+{% set reasons = {'time_up': 'Time was up', 'patient_finished': 'Patient finished early', 'therapist_ended': 'Ended by the therapist', 'crash': 'System restarted during the session'} %}
+<h2>Session summary · <a href="{{ url_for('patients.patient_page', key=s.patient_key) }}" class="patient-key" style="text-decoration:none;">{{ s.patient_key }}</a></h2>
+<p class="auth-hint">
+    {{ s.started_at[:16]|replace('T', ' ') }} UTC{% if s.therapist %} · {{ s.therapist }}{% endif %}<br>
+    Exercised {{ (s.active_seconds // 60)|int }} min {{ (s.active_seconds % 60)|int }} s of {{ s.planned_minutes|int }} min
+    {% if s.paused_seconds %}· paused {{ (s.paused_seconds // 60)|int }} min {{ (s.paused_seconds % 60)|int }} s{% endif %}
+    · {{ reasons.get(s.end_reason, s.end_reason or 'running') }}
+</p>
+
+<div class="live-top">
+    <div><div class="live-label">Total reps</div><div class="live-big">{{ s.total_reps }}</div></div>
+    {% if s.vs_previous %}
+    <div><div class="live-label">vs last session</div><div class="live-big">{{ '%+d'|format(s.vs_previous.total_change) }}</div></div>
+    {% endif %}
+</div>
+
+<table class="auth-table" style="margin-top:14px;">
+    <thead><tr><th>Movement</th><th>Reps</th><th>Steady</th><th>Short (&lt;{{ s.short_rep_seconds }} s)</th><th>Avg hold</th><th>Reps/min</th><th>Goal</th></tr></thead>
+    <tbody>
+    {% for m, v in s.movements.items() %}
+        <tr>
+            <td>{{ labels.get(m, m) }} <span class="auth-hint">({{ v.button }})</span></td>
+            <td><b>{{ v.reps }}</b>{% if s.vs_previous %} <span class="auth-hint">({{ '%+d'|format(s.vs_previous.per_movement_change[m]) }})</span>{% endif %}</td>
+            <td>{{ v.steady_percent ~ '%' if v.steady_percent is not none else '–' }}</td>
+            <td>{{ v.short_reps }}</td>
+            <td>{{ '%.1f s'|format(v.avg_hold_s) if v.avg_hold_s is not none else '–' }}</td>
+            <td>{{ v.reps_per_min if v.reps_per_min is not none else '–' }}</td>
+            <td>{% if v.goal %}{{ '✅' if v.goal_reached else '' }} {{ v.reps }} / {{ v.goal }}{% else %}–{% endif %}</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+
+<h2 style="margin-top:22px;">Reps per minute</h2>
+<p class="auth-hint">A drop toward the end can mean the patient got tired.</p>
+{% for m, mins in s.per_minute.items() %}
+<div class="permin">
+    <div class="permin-name">{{ labels.get(m, m) }}</div>
+    <div class="permin-bars">
+        {% for n in mins %}
+        <div class="permin-col" title="minute {{ loop.index }}: {{ n }} reps">
+            <div class="permin-bar" style="height: {{ (100 * n / max_per_min)|round|int }}%"></div>
+            <div class="permin-n">{{ n }}</div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endfor %}
+<p class="auth-hint">Each column is one minute from the start of the session.</p>
+
+<h2 style="margin-top:22px;">Notes</h2>
+<form method="post" class="auth-form">
+    <textarea name="notes" class="live-notes" rows="3">{{ s.notes or '' }}</textarea>
+    {% if saved %}<div class="message success">Notes saved.</div>{% endif %}
+    <button type="submit" class="btn btn-primary">Save notes</button>
+</form>
+<p style="margin-top:16px;"><a href="{{ url_for('sessions.summary_csv', session_id=s.session_id) }}" class="btn btn-secondary btn-sm">Download events (CSV)</a></p>
+{% endblock %}

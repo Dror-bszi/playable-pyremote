@@ -389,3 +389,38 @@ header {
 
 .btn-warning { background: #f57c00; color: white; border-color: #e65100; }
 .btn-warning:hover { background: #e65100; }
+
+/* ── Therapist sign-in (therapist-ui) ──────────────────────────────────── */
+.auth-container { max-width: 560px; }
+.auth-panel:hover { transform: none; }
+.auth-form { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.auth-form label { font-weight: 600; font-size: .9rem; margin-top: 8px; }
+.auth-form input[type="text"], .auth-form input[type="password"] {
+    width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 6px; font-size: 1rem;
+}
+.auth-form input:focus { outline: none; border-color: #667eea; }
+.auth-form .btn { margin-top: 14px; }
+.auth-check { display: flex; align-items: center; gap: 8px; font-weight: 400 !important; }
+.auth-hint { color: #666; font-size: .9rem; margin-top: 12px; }
+.auth-nav { font-size: .9rem; margin-bottom: 14px; color: #666; }
+.auth-table { width: 100%; border-collapse: collapse; margin: 10px 0 24px; font-size: .9rem; }
+.auth-table th, .auth-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; }
+.user-bar { color: white; font-size: .95rem; margin-top: 10px; }
+.user-bar a { color: white; font-weight: 600; margin-left: 10px; }
+.patient-key { background: #667eea; color: white; padding: 2px 10px; border-radius: 6px; letter-spacing: 1px; }
+.patient-select { padding: 6px 8px; border: 2px solid #ddd; border-radius: 6px; font-size: .95rem; min-width: 150px; }
+.live-top { display: flex; gap: 14px; margin: 12px 0; flex-wrap: wrap; }
+.live-top > div { flex: 1; min-width: 120px; background: #f5f6ff; border-radius: 10px; padding: 10px 14px; text-align: center; }
+.live-label { font-size: .85rem; color: #666; }
+.live-big { font-size: 2.2rem; font-weight: 800; color: #667eea; }
+.live-count { font-size: 1.5rem; font-weight: 800; color: #667eea; }
+.live-buttons { display: flex; gap: 10px; margin-top: 14px; }
+.live-buttons .btn { flex: 1; }
+.live-notes { width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 6px; font: inherit; margin-top: 6px; }
+.permin { margin: 10px 0; }
+.permin-name { font-size: .9rem; font-weight: 600; }
+.permin-bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; border-bottom: 1px solid #ccc; }
+.permin-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.permin-bar { width: 100%; background: #667eea; border-radius: 3px 3px 0 0; min-height: 1px; }
+.permin-n { font-size: .7rem; color: #666; }
+.auth-container.wide { max-width: 900px; }

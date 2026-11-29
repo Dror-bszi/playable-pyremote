@@ -1,0 +1,29 @@
+{% extends "auth_base.html" %}
+{% block title %}Therapists – PlayAble{% endblock %}
+{% block content %}
+{% include "_nav.html" %}
+<h2>Therapists</h2>
+<table class="auth-table">
+    <thead><tr><th>Username</th><th>Name</th><th>Admin</th><th>Created</th></tr></thead>
+    <tbody>
+    {% for t in therapists %}
+        <tr><td>{{ t.username }}</td><td>{{ t.display_name }}</td><td>{{ 'Yes' if t.is_admin else '' }}</td><td>{{ t.created_at[:10] }}</td></tr>
+    {% endfor %}
+    </tbody>
+</table>
+<h2>Add a therapist</h2>
+<form method="post" class="auth-form">
+    <label for="username">Username</label>
+    <input type="text" id="username" name="username" value="{{ form.username }}" required>
+    <label for="display_name">Full name</label>
+    <input type="text" id="display_name" name="display_name" value="{{ form.display_name }}">
+    <label for="password">Password (at least 8 characters)</label>
+    <input type="password" id="password" name="password" autocomplete="new-password" required>
+    <label for="password2">Repeat password</label>
+    <input type="password" id="password2" name="password2" autocomplete="new-password" required>
+    <label class="auth-check"><input type="checkbox" name="is_admin" value="1"> Admin (can add therapists)</label>
+    {% if error %}<div class="message error">{{ error }}</div>{% endif %}
+    {% if message %}<div class="message success">{{ message }}</div>{% endif %}
+    <button type="submit" class="btn btn-primary">Add therapist</button>
+</form>
+{% endblock %}

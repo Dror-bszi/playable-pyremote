@@ -49,6 +49,14 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 CORS(app)
 
+# Therapist sign-in (therapist-ui): every page/API except WiFi setup needs a signed-in therapist
+from web.auth import init_auth
+init_auth(app)
+from web.patients import init_patients
+init_patients(app)
+from web.sessions import init_sessions
+init_sessions(app)
+
 # Shared state objects (will be injected by main orchestrator)
 gesture_detector: Optional[GestureDetector] = None
 gesture_mapping: Optional[GestureMapping] = None

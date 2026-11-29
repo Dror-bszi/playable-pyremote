@@ -1,0 +1,76 @@
+{% extends "auth_base.html" %}
+{% block title %}Session – {{ patient_key }} – PlayAble{% endblock %}
+{% block container_class %}wide{% endblock %}
+{% block content %}
+{% include "_nav.html" %}
+<h2>Session · patient <span class="patient-key">{{ patient_key }}</span></h2>
+<p class="auth-hint">Open the patient screen on the patient's device: <a href="{{ url_for('sessions.play') }}" target="_blank">{{ request.host_url }}play</a></p>
+
+<div class="live-top">
+    <div><div class="live-label">Time left</div><div id="time-left" class="live-big">--:--</div></div>
+    <div><div class="live-label">Total reps</div><div id="total" class="live-big">0</div></div>
+    <div><div class="live-label">Reps / min</div><div id="pace" class="live-big">0</div></div>
+</div>
+<div id="paused-banner" class="message hidden" style="background:#fff3e0;color:#e65100;border-left:4px solid #e65100;">Paused — movements are not counted.</div>
+<div id="idle-banner" class="message error hidden">No rep for <span id="idle-s">60</span> s. Is the patient tired or out of view?</div>
+
+<table class="auth-table" style="margin-top:16px;">
+    <thead><tr><th>Movement</th><th>Button</th><th>Reps</th><th>Goal</th></tr></thead>
+    <tbody id="counts"></tbody>
+</table>
+
+<div class="live-buttons">
+    <button id="btn-pause" class="btn btn-secondary">Pause</button>
+    <button id="btn-resume" class="btn btn-success hidden">Resume</button>
+    <button id="btn-end" class="btn btn-danger">End session</button>
+</div>
+
+<label for="notes" style="display:block;font-weight:600;margin-top:18px;">Notes (saved automatically)</label>
+<textarea id="notes" class="live-notes" rows="3" placeholder="e.g. tired after 10 min, left shoulder pain"></textarea>
+
+<div id="end-confirm" class="message hidden" style="background:#ffebee;border-left:4px solid #b71c1c;">
+    End the session now? <button id="btn-end-yes" class="btn btn-danger btn-sm">Yes, end it</button>
+    <button id="btn-end-no" class="btn btn-secondary btn-sm">No</button>
+</div>
+
+<script>
+const fmt = s => { s = Math.max(0, Math.round(s)); return String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0'); };
+let notesTimer = null;
+async function post(url, body) {
+    return fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+}
+async function poll() {
+    const st = await (await fetch('/api/session/status')).json();
+    if (!st.active) { window.location.href = st.last_ended_session_id ? '/sessions/' + st.last_ended_session_id : '/patients'; return; }
+    document.getElementById('time-left').textContent = fmt(st.remaining_seconds);
+    document.getElementById('total').textContent = st.total;
+    document.getElementById('pace').textContent = st.active_seconds >= 30 ? (st.total / (st.active_seconds / 60)).toFixed(1) : '–';
+    document.getElementById('paused-banner').classList.toggle('hidden', !st.paused);
+    document.getElementById('btn-pause').classList.toggle('hidden', st.paused);
+    document.getElementById('btn-resume').classList.toggle('hidden', !st.paused);
+    const idle = !st.paused && st.seconds_since_last_rep >= 60;
+    document.getElementById('idle-banner').classList.toggle('hidden', !idle);
+    document.getElementById('idle-s').textContent = Math.round(st.seconds_since_last_rep);
+    const rows = Object.keys(st.movements).map(m => {
+        const goal = st.goal && st.goal[m] ? st.goal[m] : null;
+        const n = st.counts[m] || 0;
+        return `<tr><td>${st.labels[m]}</td><td>${st.movements[m]}</td><td class="live-count">${n}</td>` +
+               `<td>${goal ? (n >= goal ? '✅ ' : '') + n + ' / ' + goal : '–'}</td></tr>`;
+    });
+    document.getElementById('counts').innerHTML = rows.join('');
+}
+document.getElementById('btn-pause').onclick = () => post('/api/session/pause').then(poll);
+document.getElementById('btn-resume').onclick = () => post('/api/session/resume').then(poll);
+document.getElementById('btn-end').onclick = () => document.getElementById('end-confirm').classList.remove('hidden');
+document.getElementById('btn-end-no').onclick = () => document.getElementById('end-confirm').classList.add('hidden');
+document.getElementById('btn-end-yes').onclick = async () => {
+    const r = await (await post('/api/session/end', {notes: document.getElementById('notes').value})).json();
+    window.location.href = r.session_id ? '/sessions/' + r.session_id : '/patients';
+};
+document.getElementById('notes').addEventListener('input', () => {
+    clearTimeout(notesTimer);
+    notesTimer = setTimeout(() => post('/api/session/notes', {notes: document.getElementById('notes').value}), 800);
+});
+poll(); setInterval(poll, 1000);
+</script>
+{% endblock %}

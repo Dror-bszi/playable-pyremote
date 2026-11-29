@@ -1,0 +1,18 @@
+{% extends "auth_base.html" %}
+{% block title %}Patients – PlayAble{% endblock %}
+{% block content %}
+{% include "_nav.html" %}
+<h2>Open a patient</h2>
+<form method="post" action="{{ url_for('patients.patients_open') }}" class="auth-form">
+    <label for="key">Patient key</label>
+    <input type="text" id="key" name="key" value="{{ key }}" placeholder="e.g. P01" autocomplete="off" autofocus required>
+    {% if error %}<div class="message error">{{ error }}</div>{% endif %}
+    <button type="submit" class="btn btn-primary">Open</button>
+</form>
+
+<h2 style="margin-top:28px;">New patient</h2>
+<p class="auth-hint">The system gives the new patient a key (P01, P02, …). The key never changes. Write it in the patient's file; it is the only way to open the patient here.</p>
+<form method="post" action="{{ url_for('patients.patients_new') }}" class="auth-form">
+    <button type="submit" class="btn btn-success">+ Create new patient</button>
+</form>
+{% endblock %}

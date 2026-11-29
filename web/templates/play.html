@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PlayAble</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+       background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white;
+       min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 24px; text-align: center; }
+h1 { font-size: 1.6rem; opacity: .9; margin-bottom: 10px; }
+.timer { font-size: 6rem; font-weight: 800; letter-spacing: 2px; text-shadow: 2px 2px 8px rgba(0,0,0,.25); }
+.timer-label { font-size: 1.1rem; opacity: .85; }
+.cards { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; margin: 28px 0; width: 100%; max-width: 900px; }
+.card { background: rgba(255,255,255,.95); color: #333; border-radius: 20px; padding: 22px 28px; min-width: 260px; flex: 1;
+        box-shadow: 0 6px 20px rgba(0,0,0,.15); }
+.card .name { font-size: 1.3rem; font-weight: 600; color: #555; }
+.card .count { font-size: 5rem; font-weight: 800; color: #667eea; line-height: 1.1; }
+.bar { height: 14px; background: #eee; border-radius: 7px; overflow: hidden; margin-top: 10px; }
+.bar > div { height: 100%; background: #4caf50; width: 0; transition: width .4s; }
+.goal { font-size: 1rem; color: #777; margin-top: 6px; }
+.btn { border: none; border-radius: 14px; font-size: 1.4rem; font-weight: 700; padding: 18px 42px; cursor: pointer; }
+.btn-finish { background: white; color: #b71c1c; }
+.btn-yes { background: #f44336; color: white; } .btn-no { background: #6c757d; color: white; }
+.confirm { background: rgba(0,0,0,.25); border-radius: 16px; padding: 20px; margin-top: 10px; }
+.confirm p { font-size: 1.4rem; margin-bottom: 14px; }
+.confirm .btn { margin: 0 8px; }
+.wait { font-size: 2rem; margin-top: 18vh; opacity: .9; }
+.paused { font-size: 1.6rem; background: rgba(0,0,0,.2); padding: 8px 20px; border-radius: 10px; margin-top: 8px; }
+.summary h2 { font-size: 2.6rem; margin: 10px 0 4px; }
+.summary .big { font-size: 1.4rem; opacity: .95; }
+.summary .line { font-size: 1.15rem; color: #555; margin-top: 6px; }
+.better { color: #2e7d32 !important; font-weight: 700; }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<h1>PlayAble</h1>
+
+<div id="waiting" class="wait">Waiting for the therapist to start the session…</div>
+
+<div id="running" class="hidden" style="width:100%;display:flex;flex-direction:column;align-items:center;">
+    <div class="timer-label">Time left</div>
+    <div id="timer" class="timer">20:00</div>
+    <div id="paused" class="paused hidden">Short break</div>
+    <div id="cards" class="cards"></div>
+    <button id="btn-finish" class="btn btn-finish">Finish session</button>
+    <div id="confirm" class="confirm hidden">
+        <p>Finish the session now?</p>
+        <button id="btn-yes" class="btn btn-yes">Yes, finish</button>
+        <button id="btn-no" class="btn btn-no">No, keep going</button>
+    </div>
+</div>
+
+<div id="summary" class="summary hidden" style="width:100%;display:flex;flex-direction:column;align-items:center;">
+    <h2>Well done! 🎉</h2>
+    <div id="sum-top" class="big"></div>
+    <div id="sum-cards" class="cards"></div>
+</div>
+
+<script>
+const fmt = s => { s = Math.max(0, Math.round(s)); return String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0'); };
+const show = id => ['waiting','running','summary'].forEach(x => document.getElementById(x).classList.toggle('hidden', x !== id));
+let shownSummary = null, currentSession = null;
+
+async function poll() {
+    let st;
+    try { st = await (await fetch('/api/session/status')).json(); } catch (e) { return; }
+    if (st.active) {
+        currentSession = st.session_id; shownSummary = null;
+        show('running');
+        document.getElementById('timer').textContent = fmt(st.remaining_seconds);
+        document.getElementById('paused').classList.toggle('hidden', !st.paused);
+        document.getElementById('cards').innerHTML = Object.keys(st.movements).map(m => {
+            const n = st.counts[m] || 0, goal = st.goal && st.goal[m];
+            const bar = goal ? `<div class="bar"><div style="width:${Math.min(100, 100*n/goal)}%"></div></div><div class="goal">${n >= goal ? 'Goal reached! ' : ''}Goal: ${goal}</div>` : '';
+            return `<div class="card"><div class="name">${st.labels[m]}</div><div class="count">${n}</div>${bar}</div>`;
+        }).join('');
+    } else if (currentSession && shownSummary !== currentSession) {
+        shownSummary = currentSession;
+        showSummary(currentSession);
+    } else if (!currentSession && st.last_ended_session_id && st.last_ended_seconds_ago < 600) {
+        // screen opened/reloaded shortly after the session ended: show its summary
+        currentSession = st.last_ended_session_id;
+    } else if (!currentSession) {
+        show('waiting');
+    }
+}
+
+async function showSummary(id) {
+    const s = await (await fetch('/api/session/' + id + '/summary')).json();
+    const mins = Math.round(s.active_seconds / 60);
+    const dur = s.active_seconds < 60 ? `<b>${s.active_seconds}</b> seconds` : `<b>${mins}</b> minute${mins === 1 ? '' : 's'}`;
+    let top = `You did <b>${s.total_reps}</b> movements in ${dur}.`;
+    if (s.vs_previous && s.vs_previous.total_change > 0) top += `<br><span>${s.vs_previous.total_change} more than last time!</span>`;
+    document.getElementById('sum-top').innerHTML = top;
+    document.getElementById('sum-cards').innerHTML = Object.keys(s.movements).map(m => {
+        const v = s.movements[m];
+        const lines = [];
+        if (v.steady_percent !== null) lines.push(`Steady movements: <b>${v.steady_percent}%</b>`);
+        if (v.avg_hold_s !== null) lines.push(`Average hold: <b>${v.avg_hold_s.toFixed(1)} s</b>`);
+        if (v.goal) lines.push(v.goal_reached ? '<span class="better">Goal reached ✅</span>' : `Goal: ${v.goal}`);
+        const ch = s.vs_previous ? s.vs_previous.per_movement_change[m] : 0;
+        if (ch > 0) lines.push(`<span class="better">+${ch} vs last time</span>`);
+        return `<div class="card"><div class="name">${s.labels[m]}</div><div class="count">${v.reps}</div>` +
+               lines.map(l => `<div class="line">${l}</div>`).join('') + `</div>`;
+    }).join('');
+    show('summary');
+}
+
+document.getElementById('btn-finish').onclick = () => document.getElementById('confirm').classList.remove('hidden');
+document.getElementById('btn-no').onclick = () => document.getElementById('confirm').classList.add('hidden');
+document.getElementById('btn-yes').onclick = async () => {
+    document.getElementById('confirm').classList.add('hidden');
+    await fetch('/api/session/finish', {method: 'POST'});
+    poll();
+};
+// Session expired on this device -> sign-in page
+const origFetch = window.fetch;
+window.fetch = async (...a) => { const r = await origFetch(...a); if (r.status === 401) location.href = '/login?next=/play'; return r; };
+poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>

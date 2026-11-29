@@ -1,0 +1,404 @@
+"""
+Local storage for the therapist UI (SQLite on the Pi).
+
+All session data is written here first. A sync worker (later step) uploads
+rows whose `synced_at` is NULL to the cloud service.
+
+Design notes (see docs/therapist-ui/data-model.md):
+- Every row has a UUID primary key made locally, so rows never collide when
+  uploaded from more than one device.
+- Times are ISO 8601 UTC strings with milliseconds.
+- Patients are stored only by the key we give them (e.g. "P01"). No names.
+- Stdlib only (sqlite3, hashlib), so it also runs in demo mode on Windows.
+"""
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_DB_PATH = os.path.join(REPO_ROOT, "data", "playable.db")
+
+SCHEMA_VERSION = 2
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_info (
+    version     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS therapists (
+    id              TEXT PRIMARY KEY,
+    username        TEXT NOT NULL UNIQUE,
+    display_name    TEXT NOT NULL,
+    password_hash   TEXT NOT NULL,
+    is_admin        INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    synced_at       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS patients (
+    id              TEXT PRIMARY KEY,
+    patient_key     TEXT NOT NULL UNIQUE,
+    created_by      TEXT REFERENCES therapists(id),
+    active          INTEGER NOT NULL DEFAULT 1,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    synced_at       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS patient_movements (
+    id              TEXT PRIMARY KEY,
+    patient_id      TEXT NOT NULL REFERENCES patients(id),
+    movement        TEXT NOT NULL,
+    button          TEXT NOT NULL,
+    active          INTEGER NOT NULL DEFAULT 1,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    synced_at       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS patient_thresholds (
+    patient_id          TEXT PRIMARY KEY REFERENCES patients(id),
+    delta_threshold     REAL,
+    raise_minimum       REAL,
+    shrug_minimum       REAL,
+    mouth_open_minimum  REAL,
+    updated_by          TEXT REFERENCES therapists(id),
+    updated_at          TEXT NOT NULL,
+    synced_at           TEXT
+);
+
+CREATE TABLE IF NOT EXISTS setup_timings (
+    id              TEXT PRIMARY KEY,
+    patient_id      TEXT NOT NULL REFERENCES patients(id),
+    therapist_id    TEXT REFERENCES therapists(id),
+    movement        TEXT NOT NULL,
+    started_at      TEXT NOT NULL,
+    finished_at     TEXT,
+    synced_at       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id              TEXT PRIMARY KEY,
+    patient_id      TEXT NOT NULL REFERENCES patients(id),
+    therapist_id    TEXT REFERENCES therapists(id),
+    started_at      TEXT NOT NULL,
+    ended_at        TEXT,
+    paused_seconds  REAL NOT NULL DEFAULT 0,
+    planned_minutes REAL NOT NULL DEFAULT 20,
+    game            TEXT,
+    goal_json       TEXT,
+    settings_json   TEXT NOT NULL,
+    notes           TEXT,
+    end_reason      TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    synced_at       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id              TEXT PRIMARY KEY,
+    time            TEXT NOT NULL,
+    session_id      TEXT NOT NULL REFERENCES sessions(id),
+    patient_id      TEXT NOT NULL REFERENCES patients(id),
+    movement        TEXT NOT NULL,
+    event           TEXT NOT NULL CHECK (event IN ('press', 'release')),
+    value           REAL,
+    threshold       REAL,
+    synced_at       TEXT
+);
+
+-- Patient keys never change and are never reused: no key updates, no deletes
+-- (patients are hidden with active = 0 instead).
+CREATE TRIGGER IF NOT EXISTS patient_key_never_changes
+BEFORE UPDATE OF patient_key ON patients
+WHEN NEW.patient_key IS NOT OLD.patient_key
+BEGIN
+    SELECT RAISE(ABORT, 'patient_key cannot be changed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS patients_never_deleted
+BEFORE DELETE ON patients
+BEGIN
+    SELECT RAISE(ABORT, 'patients cannot be deleted; set active = 0');
+END;
+
+CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, time);
+CREATE INDEX IF NOT EXISTS idx_sessions_patient ON sessions(patient_id, started_at);
+
+CREATE TABLE IF NOT EXISTS sus_responses (
+    id              TEXT PRIMARY KEY,
+    therapist_id    TEXT REFERENCES therapists(id),
+    answers_json    TEXT NOT NULL,
+    score           REAL NOT NULL,
+    created_at      TEXT NOT NULL,
+    synced_at       TEXT
+);
+"""
+
+# Movement name -> threshold key in config/mappings.json
+MOVEMENT_THRESHOLD_KEY = {
+    "left_elbow_raise": "raise_minimum",
+    "right_elbow_raise": "raise_minimum",
+    "left_shoulder_shrug": "shrug_minimum",
+    "right_shoulder_shrug": "shrug_minimum",
+    "mouth_open": "mouth_open_minimum",
+    "left_arm_forward": "delta_threshold",
+    "right_arm_forward": "delta_threshold",
+}
+
+# Same list as core/mappings.py GestureMapping.set_mapping()
+VALID_BUTTONS = ("CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L1", "L2", "R1", "R2", "L3", "R3",
+                 "UP", "DOWN", "LEFT", "RIGHT", "OPTIONS", "PS")
+
+THRESHOLD_KEYS = ("delta_threshold", "raise_minimum", "shrug_minimum", "mouth_open_minimum")
+
+
+def now_iso() -> str:
+    """Current time, ISO 8601 UTC with milliseconds."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+# ---------------------------------------------------------------- passwords
+
+_PBKDF2_ITERATIONS = 200_000
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt),
+                                 _PBKDF2_ITERATIONS).hex()
+    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt}${digest}"
+
+
+def check_password(password: str, stored: str) -> bool:
+    try:
+        algo, iterations, salt, digest = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        test = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt),
+                                   int(iterations)).hex()
+        return hmac.compare_digest(test, digest)
+    except (ValueError, TypeError):
+        return False
+
+
+# ---------------------------------------------------------------- database
+
+class Database:
+    """Thread-safe wrapper around one SQLite file.
+
+    The vision thread, the web threads and the sync worker share one
+    connection guarded by a lock. Writes are tiny (a few per second at most),
+    so a single lock is simpler than a pool and fast enough.
+    """
+
+    def __init__(self, path: str = DEFAULT_DB_PATH):
+        self.path = path
+        if path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            if path != ":memory:":
+                self._conn.execute("PRAGMA journal_mode = WAL")  # survives power loss better
+            self._conn.executescript(SCHEMA)
+            self._migrate()
+            row = self._conn.execute("SELECT version FROM schema_info").fetchone()
+            if row is None:
+                self._conn.execute("INSERT INTO schema_info(version) VALUES (?)", (SCHEMA_VERSION,))
+            else:
+                self._conn.execute("UPDATE schema_info SET version = ?", (SCHEMA_VERSION,))
+            self._conn.commit()
+
+    def _migrate(self):
+        """Add columns that newer versions need to a database made by an older version."""
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(sessions)")}
+        if "planned_minutes" not in cols:  # added in schema version 2
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN planned_minutes REAL NOT NULL DEFAULT 20")
+
+    def close(self):
+        with self._lock:
+            self._conn.close()
+
+    # -- low level
+
+    def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
+        with self._lock:
+            cur = self._conn.execute(sql, tuple(params))
+            self._conn.commit()
+            return cur
+
+    def query(self, sql: str, params: Iterable[Any] = ()) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, tuple(params)).fetchall()]
+
+    def query_one(self, sql: str, params: Iterable[Any] = ()) -> Optional[Dict[str, Any]]:
+        rows = self.query(sql, params)
+        return rows[0] if rows else None
+
+    def insert(self, table: str, row: Dict[str, Any]) -> Dict[str, Any]:
+        cols = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
+        self.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", row.values())
+        return row
+
+    # -- therapists
+
+    def create_therapist(self, username: str, display_name: str, password: str,
+                         is_admin: bool = False) -> Dict[str, Any]:
+        username = username.strip().lower()
+        if not username or not password:
+            raise ValueError("username and password are required")
+        t = now_iso()
+        row = self.insert("therapists", {
+            "id": new_id(), "username": username, "display_name": display_name.strip() or username,
+            "password_hash": hash_password(password), "is_admin": int(is_admin),
+            "created_at": t, "updated_at": t,
+        })
+        return {k: v for k, v in row.items() if k != "password_hash"}
+
+    def authenticate(self, username: str, password: str) -> Optional[Dict[str, Any]]:
+        row = self.query_one("SELECT * FROM therapists WHERE username = ?",
+                             (username.strip().lower(),))
+        if row and check_password(password, row["password_hash"]):
+            row.pop("password_hash")
+            return row
+        return None
+
+    def therapist_count(self) -> int:
+        return self.query_one("SELECT COUNT(*) AS n FROM therapists")["n"]
+
+    # -- patients
+
+    def next_patient_key(self) -> str:
+        """Next free key: P01, P02, ... (P100 after P99).
+
+        Counts hidden patients too, so a key is never given out twice.
+        """
+        nums = [int(m.group(1)) for r in self.query("SELECT patient_key FROM patients")
+                if (m := re.fullmatch(r"P(\d+)", r["patient_key"]))]
+        return f"P{(max(nums) + 1) if nums else 1:02d}"
+
+    def create_patient(self, created_by: Optional[str]) -> Dict[str, Any]:
+        t = now_iso()
+        with self._lock:  # key generation + insert must not interleave
+            return self.insert("patients", {
+                "id": new_id(), "patient_key": self.next_patient_key(),
+                "created_by": created_by, "active": 1, "created_at": t, "updated_at": t,
+            })
+
+    def hide_patient(self, patient_id: str):
+        """Hide a patient (there is no delete: keys are never reused)."""
+        self.execute("UPDATE patients SET active = 0, updated_at = ?, synced_at = NULL WHERE id = ?",
+                     (now_iso(), patient_id))
+
+    def get_patient(self, patient_id: str) -> Optional[Dict[str, Any]]:
+        return self.query_one("SELECT * FROM patients WHERE id = ?", (patient_id,))
+
+    def get_patient_by_key(self, patient_key: str) -> Optional[Dict[str, Any]]:
+        return self.query_one("SELECT * FROM patients WHERE patient_key = ? AND active = 1",
+                              (patient_key.strip().upper(),))
+
+    def set_patient_movements(self, patient_id: str, movements: Dict[str, str]):
+        """Replace the patient's active movements. movements = {movement: button}.
+
+        Each movement must have its own button: the vision sensor works per
+        button, so two movements on one button could not be counted apart.
+        """
+        buttons = [b.upper() for b in movements.values()]
+        if len(buttons) != len(set(buttons)):
+            raise ValueError("each movement needs its own button")
+        unknown = set(movements) - set(MOVEMENT_THRESHOLD_KEY)
+        if unknown:
+            raise ValueError(f"unknown movement(s): {sorted(unknown)}")
+        bad = {b for b in buttons if b.upper() not in VALID_BUTTONS}
+        if bad:
+            raise ValueError(f"unknown button(s): {sorted(bad)}")
+        t = now_iso()
+        with self._lock:
+            self.execute("UPDATE patient_movements SET active = 0, updated_at = ?, synced_at = NULL "
+                         "WHERE patient_id = ? AND active = 1", (t, patient_id))
+            for movement, button in movements.items():
+                self.insert("patient_movements", {
+                    "id": new_id(), "patient_id": patient_id, "movement": movement,
+                    "button": button.upper(), "active": 1, "created_at": t, "updated_at": t,
+                })
+
+    def get_patient_movements(self, patient_id: str) -> Dict[str, str]:
+        rows = self.query("SELECT movement, button FROM patient_movements "
+                          "WHERE patient_id = ? AND active = 1 ORDER BY created_at", (patient_id,))
+        return {r["movement"]: r["button"] for r in rows}
+
+    def set_patient_thresholds(self, patient_id: str, thresholds: Dict[str, float],
+                               updated_by: Optional[str] = None):
+        values = {k: thresholds.get(k) for k in THRESHOLD_KEYS}
+        t = now_iso()
+        self.execute(
+            "INSERT INTO patient_thresholds (patient_id, delta_threshold, raise_minimum, "
+            "shrug_minimum, mouth_open_minimum, updated_by, updated_at) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(patient_id) DO UPDATE SET delta_threshold=excluded.delta_threshold, "
+            "raise_minimum=excluded.raise_minimum, shrug_minimum=excluded.shrug_minimum, "
+            "mouth_open_minimum=excluded.mouth_open_minimum, updated_by=excluded.updated_by, "
+            "updated_at=excluded.updated_at, synced_at=NULL",
+            (patient_id, *values.values(), updated_by, t))
+
+    def get_patient_thresholds(self, patient_id: str) -> Dict[str, float]:
+        row = self.query_one("SELECT * FROM patient_thresholds WHERE patient_id = ?", (patient_id,))
+        if not row:
+            return {}
+        return {k: row[k] for k in THRESHOLD_KEYS if row[k] is not None}
+
+    # -- sessions (written by SessionRecorder)
+
+    def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        return self.query_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
+
+    def list_sessions(self, patient_id: str) -> List[Dict[str, Any]]:
+        return self.query("SELECT * FROM sessions WHERE patient_id = ? ORDER BY started_at",
+                          (patient_id,))
+
+    def session_events(self, session_id: str) -> List[Dict[str, Any]]:
+        return self.query("SELECT * FROM events WHERE session_id = ? ORDER BY time", (session_id,))
+
+    def session_rep_counts(self, session_id: str) -> Dict[str, int]:
+        """Reps per movement = number of presses sent to the PS5."""
+        rows = self.query("SELECT movement, COUNT(*) AS n FROM events "
+                          "WHERE session_id = ? AND event = 'press' GROUP BY movement", (session_id,))
+        return {r["movement"]: r["n"] for r in rows}
+
+    def previous_session(self, patient_id: str, before_started_at: str) -> Optional[Dict[str, Any]]:
+        """The patient's last finished session that started before the given time."""
+        return self.query_one("SELECT * FROM sessions WHERE patient_id = ? AND started_at < ? "
+                              "AND ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 1",
+                              (patient_id, before_started_at))
+
+    def close_open_sessions(self, reason: str = "crash") -> int:
+        """Close sessions left open (e.g. the service restarted mid-session)."""
+        open_rows = self.query("SELECT id FROM sessions WHERE ended_at IS NULL")
+        t = now_iso()
+        for r in open_rows:
+            last = self.query_one("SELECT MAX(time) AS t FROM events WHERE session_id = ?", (r["id"],))
+            ended = (last and last["t"]) or t
+            self.execute("UPDATE sessions SET ended_at = ?, end_reason = ?, updated_at = ?, "
+                         "synced_at = NULL WHERE id = ?", (ended, reason, t, r["id"]))
+        return len(open_rows)
+
+
+def dumps(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True)

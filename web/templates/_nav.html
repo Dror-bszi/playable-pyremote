@@ -1,0 +1,6 @@
+<p class="auth-nav">
+    <a href="{{ url_for('dashboard') }}">Dashboard</a> ·
+    <a href="{{ url_for('patients.patients_home') }}">Patients</a>
+    {% if current_therapist and current_therapist.is_admin %} · <a href="{{ url_for('auth.therapists') }}">Therapists</a>{% endif %}
+    {% if current_therapist %} · Signed in as {{ current_therapist.display_name }} · <a href="{{ url_for('auth.logout') }}">Sign out</a>{% endif %}
+</p>

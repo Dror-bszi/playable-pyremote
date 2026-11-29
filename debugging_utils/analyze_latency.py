@@ -123,6 +123,8 @@ def main():
     duration_s = (to_int(frames[-1]["t_cap_ns"]) - to_int(frames[0]["t_cap_ns"])) / 1e9
     fps = (len(frames) - 1) / duration_s if duration_s > 0 else float("nan")
     pose_rate = sum(r["pose"] == "1" for r in frames) / len(frames)
+    face_ran = [r for r in frames if r.get("face", "") in ("0", "1")]
+    face_rate = (sum(r["face"] == "1" for r in face_ran) / len(face_ran)) if face_ran else None
 
     rows = [
         summarize("camera_to_python", cam),
@@ -188,7 +190,9 @@ def main():
             if line.startswith("vision_model="):
                 print(f"vision model: {line.split('=', 1)[1].strip()}")
     print(f"frames: {len(frames)}  duration: {duration_s:.1f} s  processed FPS: {fps:.2f}  "
-          f"pose found: {pose_rate:.0%}")
+          f"pose found: {pose_rate:.0%}"
+          + (f"  face found: {face_rate:.0%} (of {len(face_ran)} frames where it ran)"
+             if face_rate is not None else ""))
     if bad_sensor:
         print(f"WARNING: {bad_sensor} frames had a missing/implausible SensorTimestamp "
               f"(clock mismatch?) - camera_to_python excludes them")

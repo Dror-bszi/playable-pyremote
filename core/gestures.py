@@ -174,6 +174,9 @@ class GestureDetector:
             "t_cap_ns": t_cap,
             "t_inf_ns": now_ns(),
             "pose": 1 if pose_landmarks else 0,
+            "face": (1 if face_landmarks else 0) if (self.need_face or self.holistic) else "",
+            "lip_gap": (round(face_landmarks.landmark[14].y - face_landmarks.landmark[13].y, 4)
+                        if face_landmarks else ""),
         }
 
         # Always update face landmarks (may be None if face not visible)

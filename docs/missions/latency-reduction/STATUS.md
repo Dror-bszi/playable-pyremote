@@ -7,8 +7,8 @@
 | Code branch | `feature/latency-reduction` |
 | Report sections | Latency and FPS targets (median latency t0→t4 < 250 ms, ≥ 15 processed fps); latency budget and model comparison. Section numbers TBD |
 | State | 🔄 in progress, paused until the Pi has a cooler |
-| Last update | 2026-11-29 15:55 by Ido (Claude session) |
-| Last code commit | `1f6e445` on `feature/latency-reduction` (pushed: yes) |
+| Last update | 2026-11-29 16:30 by Ido (Claude session) |
+| Last code commit | `1f6e445` on `feature/latency-reduction` (pushed: yes), merged into `main` as `7a9ef76` |
 
 ## 1. Goal and definition of done
 - Goal: measure where the time goes from movement to PS5 input on the Pi, and cut it with measured changes.
@@ -32,7 +32,7 @@
 | 9 | Tune mouth_open thresholds with data | ⬜ | 0.10 on / 0.06 off works for Ido; check with other people |
 | 10 | 240 fps phone video for true end-to-end latency (incl. network, PS5, TV) | ⬜ | |
 | 11 | Optional: capture thread + smaller ISP frame | ⬜ | Only if still needed after 7–8 |
-| 12 | Merge into `main` | ⬜ | When the mission is fully finished (Ido's decision), agree with Yonatan |
+| 12 | Merge into `main` | ✅ | Merged 2026-11-29 (`7a9ef76`) on Ido's explicit request. Later work continues on this branch and gets merged again |
 
 ## 3. Current state
 - Works now: Pose-lite + FaceMesh, time-based debounce with hysteresis, release on tracking loss.
@@ -43,12 +43,17 @@
   - Analyzer mixes press and release events in `event_*` rows. Split by action (done ad hoc on 2026-11-29, not in the script yet).
   - Analyzer edge case: one event showed debounce = 23 s (stale onset frame) in an older run.
 - Known bugs (outside this mission, found 2026-11-29, not fixed):
+  - ✅ Fixed on `fix/bt-pairing` (`b47eedb`, merged into `main` as `97db2b2`): Grab trusts the controller for ~60 s
+    and untrusts it afterwards (a DualSense ignores Pi-initiated connects); Pair uses one bluetoothctl session with an agent
+    (Bonded: yes, untrusted); the dashboard shows Connected only for the controller that is actually connected.
+    Tested with `50:EE:32:19:FB:EC`. Not yet tested: pairing a controller through the dashboard Pair button; Grab after a Pi reboot.
+  - Not fixed, Ido decided it is not needed: the scan still hides already-known devices.
   - **Dashboard BT scan ignores known devices:** `web/server.py` `_scan_worker` only parses `[NEW] Device` lines. A controller the
     Pi has seen before (e.g. after a failed pairing) shows as `[CHG]` and never appears. Workaround: `bluetoothctl remove <MAC>`, scan again.
     Proposed branch `fix/bt-scan`.
-  - **Anti-sniff udev rule pinned to the old controller** (`/etc/udev/rules.d/99-dualsense-nosniff.rules`, `install.sh` `DUALSENSE_MAC`
+  - Decision 2026-11-29: anti-sniff is not needed for now (Ido). **Anti-sniff udev rule pinned to the old controller** (`/etc/udev/rules.d/99-dualsense-nosniff.rules`, `install.sh` `DUALSENSE_MAC`
     = `BC:C7:46:7D:51:0D`). The controller now in use is `14:3A:9A:8D:DD:D5`, so it does not get the fix (risk: lag or freeze over time).
-  - New controller `14:3A:9A:8D:DD:D5` shows Paired but **Bonded: no**. It may not reconnect by itself after a reboot. Check on next boot.
+  - ✅ Both controllers re-paired with a stored link key (`14:3A:9A:8D:DD:D5`, `50:EE:32:19:FB:EC`: Bonded yes, Trusted no).
   - `main.py` exits 0 on a fatal camera error, so systemd does not restart it. Broken pipe after a failed PS5 connect stops gesture output until restart.
 
 ## 4. Work not in git
@@ -58,8 +63,8 @@
 - On the Pi: latency runs in `~/playable/latency_logs/` (git-ignored): run_20261129_125237 (Holistic),
   run_20261129_135730 (Pose+FaceMesh), run_20261129_140700 (mouth test), run_20261129_141321 (sharp image),
   run_20261129_154053 (new debounce). Logging is **ON** until the next reboot.
-- Bluetooth on the Pi: all old controller entries removed (incl. `BC:C7:46:7D:51:0D`); `14:3A:9A:8D:DD:D5` paired.
-- The Pi is on `feature/latency-reduction` at `1f6e445` (switched 2026-11-29 15:26, fast-forwarded 15:55). Old local branches
+- Bluetooth on the Pi: old entries removed (incl. `BC:C7:46:7D:51:0D`). Paired, bonded, untrusted: `14:3A:9A:8D:DD:D5`, `50:EE:32:19:FB:EC`.
+- The Pi is on **`main` at `97db2b2`** (2026-11-29 16:24), so no uncommitted code. Old local branches (`perf/*`, `feature/latency-reduction`) remain unused. Old local branches
   `perf/latency-instrumentation` and `perf/pose-plus-facemesh` are still on the Pi, unused, not deleted.
 
 ## 5. Next step
@@ -79,6 +84,8 @@ record a 5-minute play session, and compare with run_20261129_154053 (same code,
 | 2026-11-29 | Work tracked here (mission STATUS) instead of `docs/WORKLOG.md` | Team mission-sync rule; full log moved to §11 |
 | 2026-11-29 | Keep feature branches; merge into `main` only when the mission is fully finished | Ido, after discussing branches vs main |
 | 2026-11-29 | Debounce: press = 2 frames and ≥ 30 ms; release = absent ≥ 150 ms and held ≥ 150 ms; hysteresis OFF at 0.6 × threshold; no pose → release | Measured: press 177 → 116 ms, mouth flicker 91/266 → 9/135 short holds |
+| 2026-11-29 | Merge `feature/latency-reduction` and `fix/bt-pairing` into `main` now | Ido's explicit request; both tested on the Pi, no overlapping files |
+| 2026-11-29 | Controllers connect only via the dashboard Grab button (no automatic connection); no anti-sniff rule | Ido's choice |
 | 2026-11-29 | Stay on Wi-Fi (no Ethernet), no TV Game Mode for now | Ido's choice; record the TV and its settings when measuring end-to-end |
 
 ## 7. Open questions and blockers
@@ -113,6 +120,7 @@ vcgencmd measure_temp; vcgencmd get_throttled; vcgencmd measure_clock arm
 ## 10. Session log
 | Date | Who | What was done | Commit |
 |---|---|---|---|
+| 2026-11-29 16:30 | Ido + Claude | BT fix (`fix/bt-pairing`): Grab-only connect, bonded pairing, per-MAC Connected; merged both branches into `main`; Pi on `main` | `97db2b2` |
 | 2026-11-29 15:55 | Ido + Claude | Debounce rework + hysteresis + release on tracking loss; play-tested; BT pairing issue found (scan bug), controllers re-paired | `1f6e445` |
 | 2026-11-29 15:30 | Ido + Claude | Pi switched to `feature/latency-reduction` from GitHub (live config kept). Still no cooler: 85.1 °C, throttled at 1.5 GHz after 8 min | `36dbdc4` |
 | 2026-11-29 | Ido + Claude | Camera reseated; PS5 connect fixed (PS5 was on a Guest user); instrumentation; Holistic → Pose+FaceMesh (375 → 176 ms); mouth_open fix; autofocus; lens cleaned; overheating found, Pi shut down | `36dbdc4` |
@@ -195,6 +203,15 @@ LensPosition range is 0–32, so 12.0 is not 8 cm). Session run_20261129_141321 
 right_elbow_raise → CIRCLE, left_elbow_raise → TRIANGLE, right_shoulder_shrug → SQUARE): 19.6 FPS, MediaPipe 47.6/61.0 ms,
 pose/face found 93%/92%, debounce 106/122 ms, **software total 176/199 ms**, 502/502 delivered. Mouth ratio: closed
 median 0.010, p99 0.139, max 0.248; face height 0.15–0.23. mouth_open flicker (see §3).
+
+**18. Bluetooth fix and merge into main.** Grab failed after re-pairing because the controllers were untrusted: the log showed
+the controller's own connection rejected (`Access denied`, no agent) and the Pi's connects failing with `Host is down`. So a
+DualSense only connects on its own initiative. Manual test: trust → PS → connected → untrust, and the connection stays up.
+Implemented on `fix/bt-pairing` (`b47eedb`): Grab = trust for ~60 s, wait for PS, untrust; Pair = one bluetoothctl session
+with a NoInputNoOutput agent, refuse the HID authorization, untrust; `/api/status` returns `controller_macs` and cards match by
+MAC (was: every card "Connected"). Ido tested Grab: works. Merged both branches into `main` with `--no-ff` (`7a9ef76`,
+`97db2b2`) on Ido's explicit request. Pi switched to `main` (live config kept: backed up, switched, restored).
+Yonatan should be told: mouth_open threshold meaning changed, Pair/Grab behaviour changed.
 
 **17. Debounce rework** (commit `1f6e445`). `vision_sensor.py`: time-based per-button debounce (press = ≥ 2 consecutive
 frames and ≥ 30 ms; release = absent ≥ 150 ms and held ≥ 150 ms); gestures on the same button OR-ed; frame capture time

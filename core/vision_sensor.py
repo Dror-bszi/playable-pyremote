@@ -11,6 +11,7 @@ import logging
 from typing import Dict, Set, Optional
 from core.gestures import GestureDetector
 from core.mappings import GestureMapping
+from core.latency import LOG as LATENCY_LOG, now_ns
 
 
 # Configure logging (if not already configured by main)
@@ -56,7 +57,9 @@ class VisionSensor:
         # Negative count (release counter) = frames continuously seeing 'release'.
         self._debounce_press: Dict[str, int] = {}    # consecutive detected frames
         self._debounce_release: Dict[str, int] = {}  # consecutive absent frames
-        self._debounced_pressed: Set[str] = set()    # buttons in confirmed-pressed state
+        self._debounced_pressed: Set[str] = set()
+        # Frame id where the current press/release debounce run started (latency log)
+        self._onset_frame: Dict[str, int] = {}    # buttons in confirmed-pressed state
 
         # Performance monitoring
         self.frame_count = 0
@@ -310,6 +313,8 @@ class VisionSensor:
                 # Increment press counter, reset release counter
                 self._debounce_press[button_name] = self._debounce_press.get(button_name, 0) + 1
                 self._debounce_release[button_name] = 0
+                if self._debounce_press[button_name] == 1:
+                    self._onset_frame[button_name] = self._current_frame_id()
 
                 # Emit press only when we have enough consecutive detected frames
                 # and the button isn't already in pressed state
@@ -317,6 +322,9 @@ class VisionSensor:
                         and button_name not in self._debounced_pressed):
                     self._debounced_pressed.add(button_name)
                     self.write_button_event_with_retry(button_name, 'press')
+                    LATENCY_LOG.event('vision_write', button_name, 'press',
+                                      self._onset_frame.get(button_name, ''),
+                                      self._current_frame_id())
                     logger.info(f"Gesture activated: {button_name} "
                                 f"(confirmed over {DEBOUNCE_PRESS_FRAMES} frames)")
 
@@ -324,6 +332,8 @@ class VisionSensor:
                 # Increment release counter, reset press counter
                 self._debounce_release[button_name] = self._debounce_release.get(button_name, 0) + 1
                 self._debounce_press[button_name] = 0
+                if self._debounce_release[button_name] == 1:
+                    self._onset_frame[button_name] = self._current_frame_id()
 
                 # Emit release only when we have enough consecutive absent frames
                 # and the button is currently in pressed state
@@ -331,8 +341,15 @@ class VisionSensor:
                         and button_name in self._debounced_pressed):
                     self._debounced_pressed.discard(button_name)
                     self.write_button_event_with_retry(button_name, 'release')
+                    LATENCY_LOG.event('vision_write', button_name, 'release',
+                                      self._onset_frame.get(button_name, ''),
+                                      self._current_frame_id())
                     logger.info(f"Gesture deactivated: {button_name} "
                                 f"(absent for {DEBOUNCE_RELEASE_FRAMES} frames)")
+
+    def _current_frame_id(self):
+        """Frame id of the frame currently being processed (latency log)."""
+        return getattr(self.gesture_detector, 'frame_id', '')
 
     def _reload_config_if_changed(self):
         """
@@ -472,6 +489,13 @@ class VisionSensor:
                 if self.camera_available and self.gesture_detector:
                     detected_events = self.gesture_detector.detect_gestures(mappings)
                     self.process_gesture_events(detected_events)
+                    timing = self.gesture_detector.last_timing
+                    if LATENCY_LOG.enabled and timing is not None:
+                        LATENCY_LOG.frame([
+                            timing['frame_id'], timing['sensor_ts_ns'],
+                            timing['t_req_ns'], timing['t_cap_ns'],
+                            timing['t_inf_ns'], now_ns(), timing['pose'],
+                        ])
                 else:
                     # Camera not available — release any held buttons
                     for button_name in list(self._debounced_pressed):

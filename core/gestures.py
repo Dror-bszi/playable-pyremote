@@ -8,6 +8,8 @@ import numpy as np
 from typing import Optional, List, Tuple
 import time
 
+from core.latency import now_ns
+
 
 class GestureDetector:
     """Detects body movements using MediaPipe Pose."""
@@ -49,6 +51,11 @@ class GestureDetector:
         self.current_face_landmarks = None    # face mesh landmarks (468 points)
         self.last_frame_time = time.time()
 
+        # Latency instrumentation (see core/latency.py)
+        self.frame_id = 0
+        self.last_timing = None
+        self._last_sensor_ts = ""
+
         # Detection thresholds
         self.thresholds = {
             'delta_threshold': 0.03,  # Speed of movement
@@ -71,7 +78,15 @@ class GestureDetector:
         if not self._camera_started:
             return None
         try:
-            return self._picam.capture_array()
+            # Same as capture_array(), but also gives us the frame metadata
+            # (SensorTimestamp = exposure start) for latency measurement.
+            request = self._picam.capture_request()
+            try:
+                frame = request.make_array("main")
+                self._last_sensor_ts = request.get_metadata().get("SensorTimestamp", "")
+            finally:
+                request.release()
+            return frame
         except Exception:
             return None
 
@@ -86,15 +101,27 @@ class GestureDetector:
         Returns:
             Pose landmarks if detected, None otherwise
         """
+        t_req = now_ns()
         rgb_frame = self._capture_rgb()
         if rgb_frame is None:
+            self.last_timing = None
             return None
+        t_cap = now_ns()
+        self.frame_id += 1
 
         # Store BGR copy for OpenCV drawing / web feed
         self.current_frame = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
 
         # Picamera2 delivers RGB888 — pass directly to MediaPipe (no conversion needed)
         results = self.holistic.process(rgb_frame)
+        self.last_timing = {
+            "frame_id": self.frame_id,
+            "sensor_ts_ns": self._last_sensor_ts,
+            "t_req_ns": t_req,
+            "t_cap_ns": t_cap,
+            "t_inf_ns": now_ns(),
+            "pose": 1 if results.pose_landmarks else 0,
+        }
 
         # Always update face landmarks (may be None if face not visible)
         self.current_face_landmarks = results.face_landmarks

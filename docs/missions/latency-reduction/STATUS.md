@@ -7,8 +7,8 @@
 | Code branch | `feature/latency-reduction` |
 | Report sections | Latency and FPS targets (median latency t0→t4 < 250 ms, ≥ 15 processed fps); latency budget and model comparison. Section numbers TBD |
 | State | 🔄 in progress, paused until the Pi has a cooler |
-| Last update | 2026-11-29 15:30 by Ido (Claude session) |
-| Last code commit | `36dbdc4` on `feature/latency-reduction` (pushed: yes) |
+| Last update | 2026-11-29 15:55 by Ido (Claude session) |
+| Last code commit | `1f6e445` on `feature/latency-reduction` (pushed: yes) |
 
 ## 1. Goal and definition of done
 - Goal: measure where the time goes from movement to PS5 input on the Pi, and cut it with measured changes.
@@ -28,35 +28,44 @@
 | 5 | mouth_open distance-independent (lip gap / face height) | ✅ | Threshold 0.10, first guess |
 | 6 | Continuous autofocus + lens position logging | ✅ | Real blur cause was a dirty lens |
 | 7 | Install Active Cooler, re-measure on a non-throttled Pi | ⛔ | Cooler ordered, arrives next week |
-| 8 | Debounce rework: hysteresis + time-based confirm + min hold | ⬜ | Fixes mouth_open flicker, cuts the ~106 ms debounce |
-| 9 | Tune mouth_open thresholds with data | ⬜ | After step 8 |
+| 8 | Debounce rework: hysteresis + time-based confirm + min hold | ✅ | Press 177 → 116 ms; mouth flicker fixed; release on tracking loss |
+| 9 | Tune mouth_open thresholds with data | ⬜ | 0.10 on / 0.06 off works for Ido; check with other people |
 | 10 | 240 fps phone video for true end-to-end latency (incl. network, PS5, TV) | ⬜ | |
 | 11 | Optional: capture thread + smaller ISP frame | ⬜ | Only if still needed after 7–8 |
-| 12 | Merge into `main` | ⬜ | After step 8, agree with Yonatan |
+| 12 | Merge into `main` | ⬜ | When the mission is fully finished (Ido's decision), agree with Yonatan |
 
 ## 3. Current state
-- Works now: Pose-lite + FaceMesh pipeline; all gestures reach the PS5 (502/502 events in the last session).
-  Software latency **176 ms median / 199 ms p95**, 19.6 FPS. Measured on a **thermally throttled** Pi (84.5 °C, 1.5 GHz).
+- Works now: Pose-lite + FaceMesh, time-based debounce with hysteresis, release on tracking loss.
+  **Press latency 116 ms median / 138 ms p95** (exposure of the first gesture frame → Remote Play send), 21 FPS.
+  Release 246 ms median (by design: 150 ms absence). Measured on a **thermally throttled** Pi (85 °C, 1.5 GHz).
 - Half done: nothing.
-- Known bugs:
-  - mouth_open flickers around its threshold: 79 of 145 presses held < 250 ms, 39 re-presses < 400 ms after release.
-    The ratio hovers near 0.10. Fix = step 8.
-  - Analyzer edge case: one event showed debounce = 23 s (stale onset frame). Median and p95 unaffected.
-  - Pre-existing (not this mission): `main.py` exits 0 on a fatal camera error, so systemd does not restart it.
-    Broken pipe after a failed PS5 connect stops gesture output until the service restarts.
+- Known bugs (this mission):
+  - Analyzer mixes press and release events in `event_*` rows. Split by action (done ad hoc on 2026-11-29, not in the script yet).
+  - Analyzer edge case: one event showed debounce = 23 s (stale onset frame) in an older run.
+- Known bugs (outside this mission, found 2026-11-29, not fixed):
+  - **Dashboard BT scan ignores known devices:** `web/server.py` `_scan_worker` only parses `[NEW] Device` lines. A controller the
+    Pi has seen before (e.g. after a failed pairing) shows as `[CHG]` and never appears. Workaround: `bluetoothctl remove <MAC>`, scan again.
+    Proposed branch `fix/bt-scan`.
+  - **Anti-sniff udev rule pinned to the old controller** (`/etc/udev/rules.d/99-dualsense-nosniff.rules`, `install.sh` `DUALSENSE_MAC`
+    = `BC:C7:46:7D:51:0D`). The controller now in use is `14:3A:9A:8D:DD:D5`, so it does not get the fix (risk: lag or freeze over time).
+  - New controller `14:3A:9A:8D:DD:D5` shows Paired but **Bonded: no**. It may not reconnect by itself after a reboot. Check on next boot.
+  - `main.py` exits 0 on a fatal camera error, so systemd does not restart it. Broken pipe after a failed PS5 connect stops gesture output until restart.
 
 ## 4. Work not in git
+- None on the Mac. All code is pushed (`1f6e445`).
 - On the Pi (`~/playable`): live `config/mappings.json` (current mappings, `mouth_open_minimum` 0.10) and
   `config/ps5_config.json`, uncommitted on purpose (live config).
 - On the Pi: latency runs in `~/playable/latency_logs/` (git-ignored): run_20261129_125237 (Holistic),
-  run_20261129_135730 (Pose+FaceMesh), run_20261129_140700 (mouth test), run_20261129_141321 (sharp image, last session).
-- The Pi is on `feature/latency-reduction` at `36dbdc4` (switched 2026-11-29 15:26). Old local branches
+  run_20261129_135730 (Pose+FaceMesh), run_20261129_140700 (mouth test), run_20261129_141321 (sharp image),
+  run_20261129_154053 (new debounce). Logging is **ON** until the next reboot.
+- Bluetooth on the Pi: all old controller entries removed (incl. `BC:C7:46:7D:51:0D`); `14:3A:9A:8D:DD:D5` paired.
+- The Pi is on `feature/latency-reduction` at `1f6e445` (switched 2026-11-29 15:26, fast-forwarded 15:55). Old local branches
   `perf/latency-instrumentation` and `perf/pose-plus-facemesh` are still on the Pi, unused, not deleted.
 
 ## 5. Next step
-After the Active Cooler is installed: boot the Pi, check `vcgencmd measure_temp` and `vcgencmd get_throttled` under load,
-then turn logging on (see §9) and record a 5-minute play session to get non-throttled numbers.
-If the cooler is not here yet: start step 8 in `core/vision_sensor.py` `process_gesture_events()`.
+When the Active Cooler is installed: boot, check `vcgencmd measure_temp` / `get_throttled` under load, turn logging on (§9),
+record a 5-minute play session, and compare with run_20261129_154053 (same code, throttled). Then decide whether step 11
+(capture thread) is still needed, or whether the mission can close (steps 9, 10, 12).
 
 ## 6. Decisions
 | Date | Decision | Why |
@@ -69,6 +78,7 @@ If the cooler is not here yet: start step 8 in `core/vision_sensor.py` `process_
 | 2026-11-29 | Dashboard duplicate-inference fix dropped | Measured: not a per-frame cost |
 | 2026-11-29 | Work tracked here (mission STATUS) instead of `docs/WORKLOG.md` | Team mission-sync rule; full log moved to §11 |
 | 2026-11-29 | Keep feature branches; merge into `main` only when the mission is fully finished | Ido, after discussing branches vs main |
+| 2026-11-29 | Debounce: press = 2 frames and ≥ 30 ms; release = absent ≥ 150 ms and held ≥ 150 ms; hysteresis OFF at 0.6 × threshold; no pose → release | Measured: press 177 → 116 ms, mouth flicker 91/266 → 9/135 short holds |
 | 2026-11-29 | Stay on Wi-Fi (no Ethernet), no TV Game Mode for now | Ido's choice; record the TV and its settings when measuring end-to-end |
 
 ## 7. Open questions and blockers
@@ -103,6 +113,7 @@ vcgencmd measure_temp; vcgencmd get_throttled; vcgencmd measure_clock arm
 ## 10. Session log
 | Date | Who | What was done | Commit |
 |---|---|---|---|
+| 2026-11-29 15:55 | Ido + Claude | Debounce rework + hysteresis + release on tracking loss; play-tested; BT pairing issue found (scan bug), controllers re-paired | `1f6e445` |
 | 2026-11-29 15:30 | Ido + Claude | Pi switched to `feature/latency-reduction` from GitHub (live config kept). Still no cooler: 85.1 °C, throttled at 1.5 GHz after 8 min | `36dbdc4` |
 | 2026-11-29 | Ido + Claude | Camera reseated; PS5 connect fixed (PS5 was on a Guest user); instrumentation; Holistic → Pose+FaceMesh (375 → 176 ms); mouth_open fix; autofocus; lens cleaned; overheating found, Pi shut down | `36dbdc4` |
 
@@ -184,6 +195,29 @@ LensPosition range is 0–32, so 12.0 is not 8 cm). Session run_20261129_141321 
 right_elbow_raise → CIRCLE, left_elbow_raise → TRIANGLE, right_shoulder_shrug → SQUARE): 19.6 FPS, MediaPipe 47.6/61.0 ms,
 pose/face found 93%/92%, debounce 106/122 ms, **software total 176/199 ms**, 502/502 delivered. Mouth ratio: closed
 median 0.010, p99 0.139, max 0.248; face height 0.15–0.23. mouth_open flicker (see §3).
+
+**17. Debounce rework** (commit `1f6e445`). `vision_sensor.py`: time-based per-button debounce (press = ≥ 2 consecutive
+frames and ≥ 30 ms; release = absent ≥ 150 ms and held ≥ 150 ms); gestures on the same button OR-ed; frame capture time
+used as the clock. `gestures.py`: `_hysteresis()` (OFF below 0.6 × threshold) for elbow raise, shrug, mouth_open; no pose →
+all mapped gestures reported absent (fixes the stuck button). Simulated on the Mac first (blip ignored, flicker during a
+hold → one press/release, short gesture held 150 ms, shared button OK). Play test run_20261129_154053 (8.3 min, 85 °C,
+1.5 GHz, mappings left_elbow_raise → CROSS, mouth_open → TRIANGLE, right_elbow_raise → CIRCLE):
+
+| | before (run_141321) | after (run_154053) |
+|---|---|---|
+| press: software total median / p95 | 177 / 207 ms | **116 / 138 ms** |
+| press debounce median | 106 ms | 39 ms |
+| release: software total median / p95 | 178 / 205 ms | 246 / 281 ms (by design) |
+| mouth_open holds < 250 ms | 91 / 266 | **9 / 135** |
+| mouth_open hold median | 276 ms | 484 ms |
+
+Quick mouth re-presses (98 within 400 ms): all with the face found and ratio < 0.06 in between. Ido was opening and closing his mouth
+quickly on purpose. Correct behaviour. Tracking loss while holding: CROSS released after 150 ms.
+
+**16. Controller pairing.** Dashboard scan did not find the controller. Found 4 DualSense entries on the Pi: `BC:C7:46:7D:51:0D` paired
+and bonded, plus 3 leftovers (Trusted, not paired); bluetoothd retried `50:EE:32:19:FB:EC` every 8 s ("Host is down").
+Cause: `_scan_worker` only reads `[NEW]` lines, so known devices (`[CHG]`) never show. Removed all 4 (Ido's request);
+re-scan found the controller; now `14:3A:9A:8D:DD:D5` is paired (Bonded: no). Anti-sniff rule still on the old MAC. Code fix deferred.
 
 **15. Pi back on (15:16), switched to GitHub branch.** No cooler yet: 85.1 °C after 8 min, `get_throttled` = `0xe0006`
 (frequency capped + throttled now), 1.5 GHz. Pi switched from the local `perf/pose-plus-facemesh` to

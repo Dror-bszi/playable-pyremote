@@ -56,6 +56,13 @@
   - Decision 2026-11-29: anti-sniff is not needed for now (Ido). **Anti-sniff udev rule pinned to the old controller** (`/etc/udev/rules.d/99-dualsense-nosniff.rules`, `install.sh` `DUALSENSE_MAC`
     = `BC:C7:46:7D:51:0D`). The controller now in use is `14:3A:9A:8D:DD:D5`, so it does not get the fix (risk: lag or freeze over time).
   - ✅ Both controllers re-paired with a stored link key (`14:3A:9A:8D:DD:D5`, `50:EE:32:19:FB:EC`: Bonded yes, Trusted no).
+  - **BUG (to handle later, Ido 2026-11-29): the PS5 cannot be turned on from the controller any more.** A DualSense remembers one
+    host and its PS button wakes that host. Both controllers are now paired with the Pi (and untrusted, Grab-only), so PS does
+    nothing for the PS5; Ido has to press the PS5's power button. The dashboard's "Connect to PS5" also fails if the PS5 is
+    off or in rest mode (`Could not reach PS5` / `PS5 is not ready`): `web/server.py` connect only checks status, it never wakes.
+    Fix options: (1) Connect sends a Remote Play wake-up first (pyremoteplay `RPDevice.wakeup()` in `pyremoteplay/device.py`, `wakeup()` in `ddp.py`) and waits for
+    status 200; works only from **rest mode** with PS5 settings "Stay Connected to the Internet" + "Enable Turning On PS5 from
+    Network" on, not from fully off. (2) Separate "Wake PS5" button. A fully-off PS5 still needs its power button.
   - `main.py` exits 0 on a fatal camera error, so systemd does not restart it. Broken pipe after a failed PS5 connect stops gesture output until restart.
 
 ## 4. Work not in git
@@ -93,6 +100,7 @@ record a 5-minute play session, and compare with run_20261129_154053 (same code,
 ## 7. Open questions and blockers
 - [ ] ⛔ Pi overheats without a cooler (throttles to 1.5 GHz). Active Cooler arrives next week. Ido
 - [ ] Were the face-lost stretches in the mouth test (14:07:22–56) while Ido was moving? Ido
+- [ ] PS5 wake (bug in §3): add wake-up to "Connect to PS5"? Needs PS5 rest-mode network settings on. Ido
 - [ ] Which game(s) will the pilot use? Some need a held button, others taps. Affects debounce tuning. Yonatan / Soroka
 - [ ] Report latency endpoints: our "software total" is first-gesture-frame exposure → Remote Play send.
       Map it to the report's t0→t4 definition. Ido + Yonatan

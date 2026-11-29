@@ -261,6 +261,15 @@ Sends neutral axes if SDL silent 200ms → prevents PS5 latching stale non-zero 
 - Tokens expire — re-authenticate via the dashboard PSN Auth panel if needed
 - The dashboard shows a re-auth link; follow it, copy the redirect URL back in
 
+## Missions, sync and git rules (added 2026-11-29)
+- **Current status lives on the `sync` branch**, not in this file: `docs/missions/INDEX.md` and `docs/missions/<mission-id>/STATUS.md`.
+  Start every session with `/sync-resume <mission-id>` and end it with `/sync-save <mission-id>` (agent: `.claude/agents/mission-sync.md`, guide: `docs/missions/README.md`).
+- **Git rule:** read-only git commands (status, log, diff, fetch, show) are fine. Ask the user and wait for "yes" before any git command that changes state (commit, push, pull, checkout, branch, merge, rebase, stash, worktree). One code branch per mission: `feature/<mission-id>`.
+- **Team:** Yonatan Rousso – therapist/patient UI, calibration UI, session reports, all Soroka contact (ethics, recruitment, pilot). Ido Yedid Levy – latency measurement, model benchmark, movement detection (filter, state machine, tracking loss), lab tests. Ido is on reserve duty 9.5–20.6.2027 (may be longer).
+- **Plan = preliminary report `pre-2027-098`** (Google Drive, folder "דוח מכין - Preliminary Report"). Acceptance targets: precision/recall >= 85% per movement; <= 0.5 false activations/min; median latency t0->t4 < 250 ms; >= 15 processed fps; 0 inputs during tracking loss and release <= 500 ms; 20-min session without failure; repetition count error <= 2 per 20; calibration <= 3 min per movement; SUS >= 65. Two movements per patient, chosen with Soroka.
+- **Out of scope:** new hardware/PCB, training pose models, compensation detection, home use, clinical outcome studies. Keep the PoC named pipe (add a message-size check) instead of rewriting it.
+- **Where to work:** the repo is also cloned on Yonatan's Windows PC (`C:\playable\playable-pyremote`). UI work runs there in a demo mode (no camera/PS5); hardware work runs on the Pi as described above. The "Current Status" section below is from June 2026 and is kept for history.
+
 ## Current Status
 - **Last worked on:** 2026-06-10
 - **Last completed (since 2026-04-16):**

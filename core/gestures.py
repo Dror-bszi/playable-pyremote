@@ -21,6 +21,12 @@ logger = logging.getLogger(__name__)
 #   sudo systemctl set-environment PLAYABLE_VISION_MODEL=holistic && sudo systemctl restart playable
 VISION_MODEL = os.environ.get("PLAYABLE_VISION_MODEL", "pose_face").strip().lower()
 
+# Hysteresis: a gesture turns ON when its measure passes the threshold, and only
+# turns OFF again when it falls below RELEASE_RATIO x threshold. Stops the
+# button toggling while the measure hovers around the threshold
+# (2026-11-29: mouth_open toggled 145 times in 7 min with a single threshold).
+RELEASE_RATIO = 0.6
+
 
 class GestureDetector:
     """Detects body movements using MediaPipe Pose."""
@@ -90,6 +96,9 @@ class GestureDetector:
         self.current_landmarks = None         # pose landmarks (NormalizedLandmarkList)
         self.current_face_landmarks = None    # face mesh landmarks (468 points)
         self.last_frame_time = time.time()
+
+        # Gestures currently ON (hysteresis state, see _hysteresis)
+        self._gesture_on = set()
 
         # Latency instrumentation (see core/latency.py)
         self.frame_id = 0
@@ -350,6 +359,10 @@ class GestureDetector:
         # Process current frame
         landmarks = self.process_frame()
         if landmarks is None:
+            # Tracking lost: report every mapped gesture as absent, so held buttons
+            # are released by the debounce (was: return [] -> button stuck pressed).
+            self._gesture_on.clear()
+            detected_events = [(button, 'release') for button in mappings.values()]
             # No pose detected - this is normal if person not in frame
             # Log occasionally to help debugging
             if not hasattr(self, '_pose_detection_counter'):
@@ -382,10 +395,10 @@ class GestureDetector:
             gesture_detected = False
 
             if gesture_name == "left_elbow_raise":
-                gesture_detected = self._check_elbow_raise(LEFT_ELBOW, LEFT_SHOULDER)
+                gesture_detected = self._check_elbow_raise(LEFT_ELBOW, LEFT_SHOULDER, gesture_name)
 
             elif gesture_name == "right_elbow_raise":
-                gesture_detected = self._check_elbow_raise(RIGHT_ELBOW, RIGHT_SHOULDER)
+                gesture_detected = self._check_elbow_raise(RIGHT_ELBOW, RIGHT_SHOULDER, gesture_name)
 
             elif gesture_name == "left_arm_forward":
                 gesture_detected = self._check_arm_forward(LEFT_WRIST)
@@ -413,7 +426,21 @@ class GestureDetector:
 
         return detected_events
 
-    def _check_elbow_raise(self, elbow_id: int, shoulder_id: int) -> bool:
+    def _hysteresis(self, gesture: str, value: float, threshold: float) -> bool:
+        """
+        Threshold with hysteresis: ON above `threshold`, stays ON until the value
+        drops below RELEASE_RATIO * threshold.
+        """
+        limit = threshold * RELEASE_RATIO if gesture in self._gesture_on else threshold
+        on = value > limit
+        if on:
+            self._gesture_on.add(gesture)
+        else:
+            self._gesture_on.discard(gesture)
+        return on
+
+    def _check_elbow_raise(self, elbow_id: int, shoulder_id: int,
+                           gesture: str = "elbow_raise") -> bool:
         """
         Check if elbow is raised above shoulder.
 
@@ -435,7 +462,7 @@ class GestureDetector:
         vertical_diff = shoulder.y - elbow.y
 
         # Check if elbow is currently raised (position check)
-        is_raised = vertical_diff > self.thresholds['raise_minimum']
+        is_raised = self._hysteresis(gesture, vertical_diff, self.thresholds['raise_minimum'])
 
         # If we have previous frame, also check for upward movement
         if self.previous_landmarks is not None:
@@ -534,7 +561,8 @@ class GestureDetector:
         else:
             diff = left_sh.y - right_sh.y
 
-        return diff > self.thresholds['shrug_minimum']
+        return self._hysteresis(f"{shrug_side}_shoulder_shrug", diff,
+                                self.thresholds['shrug_minimum'])
 
     def _check_mouth_open(self) -> bool:
         """
@@ -548,8 +576,9 @@ class GestureDetector:
         """
         ratio = self.mouth_ratio(self.current_face_landmarks)
         if ratio is None:
+            self._gesture_on.discard("mouth_open")
             return False
-        return ratio > self.thresholds['mouth_open_minimum']
+        return self._hysteresis("mouth_open", ratio, self.thresholds['mouth_open_minimum'])
 
     @staticmethod
     def mouth_ratio(face_landmarks) -> Optional[float]:

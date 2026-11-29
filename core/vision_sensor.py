@@ -498,6 +498,7 @@ class VisionSensor:
                             timing['t_req_ns'], timing['t_cap_ns'],
                             timing['t_inf_ns'], now_ns(), timing['pose'],
                             timing['face'], timing['lip_gap'], timing['face_h'],
+                            timing['lens'],
                         ])
                 else:
                     # Camera not available — release any held buttons

@@ -45,6 +45,20 @@ class GestureDetector:
         except Exception as e:
             raise RuntimeError(f"Failed to open camera {camera_index}: {e}")
 
+        # Camera Module 3 (IMX708) has autofocus, but libcamera leaves it off by
+        # default, so the lens sat at a fixed position and the patient was blurry.
+        # Continuous AF keeps whoever is in front of the camera sharp.
+        # Cameras without AF reject these controls; that is fine.
+        try:
+            from libcamera import controls
+            self._picam.set_controls({
+                "AfMode": controls.AfModeEnum.Continuous,
+                "AfSpeed": controls.AfSpeedEnum.Fast,
+            })
+            logger.info("Camera autofocus: continuous")
+        except Exception as e:
+            logger.warning(f"Camera autofocus not enabled: {e}")
+
         # MediaPipe models. model_complexity=0 is fastest — important on the RPi5.
         self.mp_pose = mp.solutions.pose      # PoseLandmark enums and POSE_CONNECTIONS
         self.mp_drawing = mp.solutions.drawing_utils
@@ -81,6 +95,7 @@ class GestureDetector:
         self.frame_id = 0
         self.last_timing = None
         self._last_sensor_ts = ""
+        self._last_lens = ""
 
         # Detection thresholds
         self.thresholds = {
@@ -109,7 +124,9 @@ class GestureDetector:
             request = self._picam.capture_request()
             try:
                 frame = request.make_array("main")
-                self._last_sensor_ts = request.get_metadata().get("SensorTimestamp", "")
+                metadata = request.get_metadata()
+                self._last_sensor_ts = metadata.get("SensorTimestamp", "")
+                self._last_lens = metadata.get("LensPosition", "")
             finally:
                 request.release()
             return frame
@@ -179,6 +196,8 @@ class GestureDetector:
                         if face_landmarks else ""),
             "face_h": (round(face_landmarks.landmark[152].y - face_landmarks.landmark[10].y, 4)
                        if face_landmarks else ""),
+            "lens": (round(self._last_lens, 2) if isinstance(self._last_lens, (int, float))
+                     else ""),
         }
 
         # Always update face landmarks (may be None if face not visible)

@@ -33,6 +33,7 @@ FRAME_FIELDS = [
     "face",             # 1 face found, 0 face model ran but found none, "" face model not run
     "lip_gap",          # lower_lip.y - upper_lip.y (landmarks 14 - 13), image-normalized
     "face_h",           # chin.y - forehead.y (landmarks 152 - 10), image-normalized
+    "lens",             # LensPosition in dioptres (1/m); 0 = infinity, 1 = 1 m, 0.33 = 3 m
 ]
 
 EVENT_FIELDS = [

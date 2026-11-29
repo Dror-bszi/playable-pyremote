@@ -140,8 +140,8 @@ Ido preferred: change the app directly, play, then compare with the logs (instea
 
 ### Next steps
 0. **Ido plays with the new model** (run `run_20261129_135730`), then analyze vs run_20261129_125237.
-1. ~~Lighter model than Holistic~~ (done in step 9, pending play test). Optional later: FaceLandmarker `jawOpen` (plan step 3): benchmark on the Pi, person in frame: Holistic vs Pose-lite
-   vs Pose-lite + FaceLandmarker (`jawOpen`) for mouth_open. MediaPipe is ~117 ms of every frame.
+1. ~~Lighter model than Holistic~~ (done in step 9, pending play test). Optional later: FaceLandmarker
+   (MediaPipe Tasks) `jawOpen` score for mouth_open, if lip-gap proves unreliable.
 2. **Time-based debounce + hysteresis** (plan step 5): debounce is ~237 ms. Together, 1+2 are ~95% of the 375 ms.
 3. Turn logging off when done: `sudo systemctl unset-environment PLAYABLE_LATENCY_LOG && sudo systemctl restart playable`.
 4. Push `perf/latency-instrumentation` to GitHub once auth is set up (`gh auth login`).

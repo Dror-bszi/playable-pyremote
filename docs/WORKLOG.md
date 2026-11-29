@@ -108,10 +108,24 @@ Conclusions:
 - Fix: `vision_sensor.py` now stamps `vision_write` just before the write (`LATENCY_LOG.event(..., t_ns=t_write)`),
   and `analyze_latency.py` accepts a read up to 5 ms before the write (for older runs). Re-analysis gave the table above.
 
+### 8. Dashboard video closed vs open (same run, split by time window)
+Added `--from HH:MM:SS --to HH:MM:SS` to `analyze_latency.py` (uses meta.txt to convert wall clock to monotonic).
+
+| | dashboard closed (12:59:50–13:05:30) | dashboard video open (13:06:25–13:09:30) |
+|---|---|---|
+| processed FPS | 8.87 | 8.42 |
+| MediaPipe, person in frame (median / p95) | 117.4 / 125.9 ms | 117.6 / 127.8 ms |
+| debounce (median) | 237 ms | 242 ms |
+| **software total** (median / p95) | **375 / 391 ms** (n=186) | **384 / 403 ms** (n=70) |
+
+Conclusion: the video feed costs only ~5% FPS / ~9 ms (JPEG encoding + drawing in the web thread).
+**Correction:** there is no per-frame duplicate inference. `get_current_frame()` runs Holistic only when
+`current_frame is None` (before the first processed frame). Plan step 2 is dropped (cleanup only, as the
+Nov-15 plan item 3.5 already said).
+
 ### Next steps
-1. Same gesture run with the dashboard video open → cost of the duplicate inference.
-2. Then fix step 2 of the plan (duplicate inference) on a new branch, measure again.
-3. Biggest wins after that: lighter model than Holistic (plan step 3) and time-based debounce (step 5),
-   since debounce × slow frames is ~2/3 of the 373 ms.
-4. Turn logging off when done: `sudo systemctl unset-environment PLAYABLE_LATENCY_LOG && sudo systemctl restart playable`.
-5. Push `perf/latency-instrumentation` to GitHub once auth is set up (`gh auth login`).
+1. **Lighter model than Holistic** (plan step 3): benchmark on the Pi, person in frame: Holistic vs Pose-lite
+   vs Pose-lite + FaceLandmarker (`jawOpen`) for mouth_open. MediaPipe is ~117 ms of every frame.
+2. **Time-based debounce + hysteresis** (plan step 5): debounce is ~237 ms. Together, 1+2 are ~95% of the 375 ms.
+3. Turn logging off when done: `sudo systemctl unset-environment PLAYABLE_LATENCY_LOG && sudo systemctl restart playable`.
+4. Push `perf/latency-instrumentation` to GitHub once auth is set up (`gh auth login`).

@@ -4,6 +4,10 @@ Summarize a latency run recorded with PLAYABLE_LATENCY_LOG (see core/latency.py)
 
 Usage:
     python3 debugging_utils/analyze_latency.py <run_dir> [--csv out.csv]
+                                               [--from HH:MM:SS] [--to HH:MM:SS]
+
+--from/--to keep only frames/events inside that wall-clock window (same day as
+the run start), using the monotonic/wall-clock pair saved in meta.txt.
 
 Prints median / p95 / min / max (ms) for every stage. Standard library only.
 
@@ -46,6 +50,24 @@ def summarize(name, vals_ns):
             round(vals[0], 1), round(vals[-1], 1)]
 
 
+def window_ns(run_dir, t_from, t_to):
+    """Convert wall-clock HH:MM:SS bounds to monotonic ns using meta.txt."""
+    if not (t_from or t_to):
+        return 0, float("inf")
+    import datetime
+    meta = dict(line.strip().split("=", 1)
+                for line in open(os.path.join(run_dir, "meta.txt")) if "=" in line)
+    start = datetime.datetime.strptime(meta["started"], "%Y-%m-%d %H:%M:%S")
+    mono0 = int(meta["monotonic_ns"])
+
+    def conv(hms):
+        t = datetime.datetime.combine(start.date(),
+                                      datetime.datetime.strptime(hms, "%H:%M:%S").time())
+        return mono0 + int((t - start).total_seconds() * 1e9)
+
+    return (conv(t_from) if t_from else 0), (conv(t_to) if t_to else float("inf"))
+
+
 def to_int(x):
     try:
         return int(x)
@@ -57,7 +79,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run_dir")
     ap.add_argument("--csv", help="also write the summary table to this CSV")
+    ap.add_argument("--from", dest="t_from", help="window start, wall clock HH:MM:SS")
+    ap.add_argument("--to", dest="t_to", help="window end, wall clock HH:MM:SS")
     args = ap.parse_args()
+    lo_ns, hi_ns = window_ns(args.run_dir, args.t_from, args.t_to)
 
     with open(os.path.join(args.run_dir, "frames.csv")) as fh:
         frames = [r for r in csv.DictReader(fh)]
@@ -66,6 +91,11 @@ def main():
     if os.path.exists(events_path):
         with open(events_path) as fh:
             events = [r for r in csv.DictReader(fh)]
+
+    frames = [r for r in frames if lo_ns <= int(r["t_cap_ns"]) <= hi_ns]
+    events = [e for e in events if lo_ns <= int(e["t_ns"]) <= hi_ns]
+    if args.t_from or args.t_to:
+        print(f"window: {args.t_from or 'start'} - {args.t_to or 'end'}")
 
     if len(frames) < 2:
         sys.exit("not enough frames recorded")

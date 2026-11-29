@@ -9,11 +9,12 @@ was done, why, and where to continue. Newest entries at the bottom of each day.
 ## 2026-11-29 (Sun)
 
 ### Status at end of entries
-- Pi (`playable-c0e1.local`, user `drorb`) is on branch `perf/latency-instrumentation`.
+- Pi (`playable-c0e1.local`, user `drorb`) and Mac are on branch `perf/pose-plus-facemesh` (built on `perf/latency-instrumentation`).
+  Running: Pose-lite + FaceMesh, mouth ratio threshold 0.10, continuous autofocus. Software latency ~176 ms median.
   Uncommitted local edits on the Pi: `config/mappings.json`, `config/ps5_config.json` (live config, leave them).
 - Latency logging is **ON** on the Pi until the next reboot
   (`systemctl set-environment PLAYABLE_LATENCY_LOG=/home/drorb/playable/latency_logs`).
-- Branch is committed on the Mac and the Pi but **not pushed to GitHub** (no GitHub auth on the Mac).
+- Branches are committed on the Mac and the Pi but **not pushed to GitHub** (no GitHub auth on the Mac).
 - **Next:** see "Next steps" at the bottom.
 
 ### 1. Camera not detected at boot → fixed (hardware)

@@ -87,7 +87,7 @@ class GestureDetector:
             'delta_threshold': 0.03,  # Speed of movement
             'raise_minimum': 0.10,    # Range of movement
             'shrug_minimum': 0.05,    # Shoulder height asymmetry for shrug
-            'mouth_open_minimum': 0.02  # Lip-gap (lower_lip.y - upper_lip.y) via face mesh
+            'mouth_open_minimum': 0.10  # Inner-lip gap / face height (see mouth_ratio)
         }
 
     # ------------------------------------------------------------------
@@ -177,6 +177,8 @@ class GestureDetector:
             "face": (1 if face_landmarks else 0) if (self.need_face or self.holistic) else "",
             "lip_gap": (round(face_landmarks.landmark[14].y - face_landmarks.landmark[13].y, 4)
                         if face_landmarks else ""),
+            "face_h": (round(face_landmarks.landmark[152].y - face_landmarks.landmark[10].y, 4)
+                       if face_landmarks else ""),
         }
 
         # Always update face landmarks (may be None if face not visible)
@@ -519,23 +521,39 @@ class GestureDetector:
         """
         Detect when mouth is open using face mesh landmarks (Holistic or FaceMesh).
 
-        Uses the vertical distance between upper inner lip (landmark 13)
-        and lower inner lip (landmark 14).  Y increases downward, so the
-        gap is positive and grows as the jaw drops.  No normalization
-        needed — face mesh coordinates are already face-scale invariant.
+        Uses mouth_ratio(): the inner-lip gap divided by face height, so
+        the threshold works the same near and far from the camera.
 
         Returns:
             True if gesture detected
         """
-        if self.current_face_landmarks is None:
+        ratio = self.mouth_ratio(self.current_face_landmarks)
+        if ratio is None:
             return False
+        return ratio > self.thresholds['mouth_open_minimum']
 
-        upper_lip = self.current_face_landmarks.landmark[13]
-        lower_lip = self.current_face_landmarks.landmark[14]
+    @staticmethod
+    def mouth_ratio(face_landmarks) -> Optional[float]:
+        """
+        Mouth opening as a fraction of face height.
 
-        lip_gap = lower_lip.y - upper_lip.y
+        gap    = lower inner lip (14).y - upper inner lip (13).y
+        height = chin (152).y - forehead (10).y
+        Landmarks are normalized to the IMAGE height, so the raw gap shrinks
+        when the patient stands farther back (2026-11-29: ~0.10 at ~1 m vs
+        ~0.008 at play distance for the same open mouth). Dividing by face
+        height removes the distance. Y grows downward.
 
-        return lip_gap > self.thresholds['mouth_open_minimum']
+        Returns:
+            gap / height, or None if no face or a degenerate face box.
+        """
+        if face_landmarks is None:
+            return None
+        lm = face_landmarks.landmark
+        height = lm[152].y - lm[10].y
+        if height < 1e-3:
+            return None
+        return (lm[14].y - lm[13].y) / height
 
     def cleanup(self):
         """Release camera and MediaPipe resources."""

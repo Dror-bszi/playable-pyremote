@@ -353,7 +353,7 @@ function buildPairedControllerCard(dev) {
     const grabBtn = document.createElement('button');
     grabBtn.className = 'btn btn-warning btn-sm btn-ctrl-grab' + (dev.connected ? ' hidden' : '');
     grabBtn.textContent = 'Grab';
-    grabBtn.title = 'Turn PS5 off first, press PS button on controller, then click Grab (tries for ~60s)';
+    grabBtn.title = 'Click Grab, then press the PS button on the controller within 60 s';
     rowDiv.appendChild(grabBtn);
     grabBtn.addEventListener('click', () => grabController(dev.mac, card));
     return card;
@@ -400,7 +400,7 @@ async function grabController(mac, card) {
     let attempt = 1;
     const TOTAL = 20;
     const updateLabel = () => {
-        status.textContent = "Grabbing\u2026 (" + attempt + "/" + TOTAL + ")";
+        status.textContent = "Press PS on the controller\u2026 (" + attempt + "/" + TOTAL + ")";
     };
     updateLabel();
     const ticker = setInterval(() => {
@@ -424,7 +424,7 @@ async function grabController(mac, card) {
             status.textContent = 'Grab failed';
             status.className   = 'device-status-label failed';
             grabBtn.disabled   = false;
-            showMessage('bt-message', 'Grab failed after ' + data.attempts + ' attempts: ' + (data.error || 'no connection') + '. Turn PS5 off, press PS button on controller, then try again.', 'error');
+            showMessage('bt-message', 'Grab failed: ' + (data.error || 'no connection') + '. Click Grab, then press the PS button on the controller within 60 s.', 'error');
         }
     } catch (err) {
         clearInterval(ticker);
@@ -542,7 +542,7 @@ async function pairBTDevice(mac, row) {
         if (data.success) {
             statusSpan.textContent = 'Paired!';
             statusSpan.className   = 'bt-pair-status paired';
-            showMessage('bt-message', `${mac} paired successfully`, 'success');
+            showMessage('bt-message', `${mac} paired. To connect it: click Grab, then press the PS button on the controller.`, 'success');
         } else {
             const detail = data.results
                 ? Object.entries(data.results).map(([k, v]) => `${k}:${v ? '✓' : '✗'}`).join(' ')
@@ -603,7 +603,13 @@ async function updateStatus() {
         document.querySelectorAll('.paired-ctrl-card').forEach(card => {
             const btn    = card.querySelector('.btn-ctrl-connect');
             const slabel = card.querySelector('.device-status-label');
-            if (status.controller_connected) {
+            // Only the card whose MAC is actually connected (was: every card
+            // turned "Connected" when any controller was connected)
+            const macs = status.controller_macs;
+            const thisConnected = Array.isArray(macs)
+                ? macs.includes((card.dataset.mac || '').toLowerCase())
+                : status.controller_connected;
+            if (thisConnected) {
                 slabel.textContent = 'Connected';
                 slabel.className   = 'device-status-label connected';
                 if (btn) btn.classList.add('hidden');

@@ -12,8 +12,7 @@ was done, why, and where to continue. Newest entries at the bottom of each day.
 - Pi (`playable-c0e1.local`, user `drorb`) and Mac are on branch `perf/pose-plus-facemesh` (built on `perf/latency-instrumentation`).
   Running: Pose-lite + FaceMesh, mouth ratio threshold 0.10, continuous autofocus. Software latency ~176 ms median.
   Uncommitted local edits on the Pi: `config/mappings.json`, `config/ps5_config.json` (live config, leave them).
-- Latency logging is **ON** on the Pi until the next reboot
-  (`systemctl set-environment PLAYABLE_LATENCY_LOG=/home/drorb/playable/latency_logs`).
+- Pi is **shut down** (overheating, waiting for the Active Cooler). Latency logging will be OFF after the next boot.
 - Branches are committed on the Mac and the Pi but **not pushed to GitHub** (no GitHub auth on the Mac).
 - **Next:** see "Next steps" at the bottom.
 
@@ -212,9 +211,19 @@ Mappings this run: `mouth_open → CROSS`, `right_elbow_raise → CIRCLE`, `left
 - Instrumentation edge case: one event had debounce = 23 s (onset frame went stale, probably across no-pose frames
   or the mapping change). Median and p95 are unaffected. To fix in the analyzer or onset tracking.
 
+### 14. Pi overheating → paused for the day
+- 14:25: **84.5 °C**, `vcgencmd get_throttled` = `0xe0008` (soft temp limit active now; capping/throttling has
+  happened before), ARM clock **1.5 GHz instead of 2.4 GHz**. No fan or cooling device present. App uses ~1.3 cores.
+- **All of today's latency numbers were measured while the Pi was thermally throttled.** Re-measure once it's cooled.
+- Ido ordered the official **Raspberry Pi 5 Active Cooler** (arrives next week).
+- Pi shut down cleanly (`sudo shutdown -h now`) at the end of the day. On next boot latency logging will be **OFF**
+  (set-environment does not survive a reboot) and the app starts from branch `perf/pose-plus-facemesh`.
+
 ### Next steps
-0. **Debounce rework** on a new branch: hysteresis per gesture (separate press/release thresholds), time-based
+0. After installing the Active Cooler: check `vcgencmd measure_temp` / `get_throttled` under load, then turn logging
+   on and re-measure a play session (expect lower MediaPipe time at 2.4 GHz).
+   Logging on: `sudo systemctl set-environment PLAYABLE_LATENCY_LOG=/home/drorb/playable/latency_logs && sudo systemctl restart playable`
+1. **Debounce rework** on a new branch: hysteresis per gesture (separate press/release thresholds), time-based
    confirm (ms instead of 3 frames), minimum hold before release. Measure flicker + latency before/after.
-1. Merge into `main` once the debounce is in (chain: main ← perf/latency-instrumentation ← perf/pose-plus-facemesh).
-2. Turn logging off when done: `sudo systemctl unset-environment PLAYABLE_LATENCY_LOG && sudo systemctl restart playable`.
+2. Merge into `main` once the debounce is in (chain: main ← perf/latency-instrumentation ← perf/pose-plus-facemesh).
 3. Push the branches to GitHub once auth is set up (`gh auth login`).

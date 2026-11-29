@@ -106,11 +106,12 @@ class AuthTests(unittest.TestCase):
 
     def test_pages_and_api_need_sign_in(self):
         self.make_admin()
-        r = self.client.get("/")
-        self.assertIn("/login", r.headers["Location"])
+        r = self.client.get("/")   # "/" is the patient dashboard (decision 2026-11-29)
+        self.assertIn("/patient-login", r.headers["Location"])
+        self.assertIn("/login", self.client.get("/therapists").headers["Location"])
         r = self.client.get("/api/status")
         self.assertEqual(r.status_code, 401)
-        self.assertEqual(r.get_json()["login"], "/login")
+        self.assertEqual(r.get_json()["login"], "/patient-login")
 
     def test_public_paths_stay_open(self):
         self.make_admin()

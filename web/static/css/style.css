@@ -424,3 +424,15 @@ header {
 .permin-bar { width: 100%; background: #667eea; border-radius: 3px 3px 0 0; min-height: 1px; }
 .permin-n { font-size: .7rem; color: #666; }
 .auth-container.wide { max-width: 900px; }
+
+/* ── Patient dashboard: my movements + session (therapist-ui, 2026-11-29) ── */
+.my-session-panel { grid-column: 1 / -1; }
+.patient-hint { color: #666; margin-bottom: 12px; }
+.my-movements { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 14px; }
+.my-move { background: #f5f6ff; border: 2px solid #667eea33; border-radius: 12px; padding: 12px 16px; min-width: 220px; flex: 1; }
+.my-move .name { font-weight: 600; font-size: 1.05rem; }
+.my-move .count { font-size: 2.4rem; font-weight: 800; color: #667eea; line-height: 1.1; }
+.my-move select { font-size: 1rem; padding: 4px 8px; border-radius: 8px; margin-left: 6px; }
+.my-move .saved { color: #2e7d32; font-size: .9rem; min-height: 1.1em; }
+.my-session-status { font-size: 1.2rem; margin: 6px 0 10px; }
+.my-session-buttons .btn { margin-right: 8px; }

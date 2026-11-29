@@ -6,7 +6,13 @@ Therapist sign-in for the PlayAble dashboard.
   setup page, its API and the captive-portal probes (they must work from the
   hotspot before anyone can sign in), and static files.
 - Admins can add therapists at /therapists.
-- Signed-out API calls get 401 JSON; pages redirect to /login.
+- Signed-out API calls get 401 JSON; pages redirect to /patient-login (or /login
+  for therapist pages).
+- Patients sign in at /patient-login with their key + password (decision
+  2026-11-29: the Pi in the clinic is the patient's device; the therapist site
+  moves to the cloud later). A signed-in patient may use only the patient
+  dashboard (/), the PS5 / controller / status APIs and /api/patient/...
+  (see PATIENT_ALLOWED); everything else gives 403.
 
 Accounts live in the local SQLite database (core/storage.py), shared with the
 session recorder.
@@ -34,11 +40,22 @@ MIN_PASSWORD_LENGTH = 8
 # Paths that work without signing in (prefix match)
 PUBLIC_PREFIXES = (
     "/static/",
-    "/login", "/logout", "/first-run",
+    "/login", "/logout", "/first-run", "/patient-login",
     "/setup", "/api/network/",                       # WiFi setup (hotspot mode)
     "/hotspot-detect.html", "/library/test/success.html", "/generate_204",
     "/ncsi.txt", "/connecttest.txt", "/canonical.html", "/success.txt",  # captive portal probes
 )
+
+# What a signed-in patient may open (prefix match). The dashboard page itself is "/".
+PATIENT_ALLOWED = (
+    "/api/status", "/api/ps5/", "/api/controller/", "/api/bluetooth/", "/api/psn/",
+    "/api/remoteplay/", "/video_feed", "/api/patient/", "/api/session/status",
+    "/api/system/restart",
+)
+# Read-only for patients: the dashboard script loads them, only therapists change them.
+PATIENT_READ_ONLY = ("/api/thresholds", "/api/mappings")
+# Pages that belong to therapists: signed-out visitors go to the therapist sign-in.
+THERAPIST_PAGES = ("/patients", "/therapists", "/sessions", "/session", "/play")
 
 # Database getter; tests replace it.
 get_db: Callable[[], Database] = lambda: RECORDER.db
@@ -73,11 +90,22 @@ def init_auth(app: Flask, secret_key: Optional[str] = None):
     )
     app.register_blueprint(auth_bp)
     app.before_request(_require_sign_in)
-    app.context_processor(lambda: {"current_therapist": getattr(g, "therapist", None)})
+    app.context_processor(lambda: {"current_therapist": getattr(g, "therapist", None),
+                                   "current_patient": getattr(g, "patient", None)})
 
 
 def current_therapist() -> Optional[dict]:
     return getattr(g, "therapist", None)
+
+
+def current_patient() -> Optional[dict]:
+    return getattr(g, "patient", None)
+
+
+def _patient_may(path: str, method: str) -> bool:
+    if path == "/" or any(path == p or path.startswith(p) for p in PATIENT_ALLOWED):
+        return True
+    return method == "GET" and any(path == p for p in PATIENT_READ_ONLY)
 
 
 def _is_public(path: str) -> bool:
@@ -90,7 +118,9 @@ def _wants_json() -> bool:
 
 def _require_sign_in():
     g.therapist = None
+    g.patient = None
     tid = session.get("therapist_id")
+    pid = session.get("patient_id")
     if tid:
         row = get_db().query_one(
             "SELECT id, username, display_name, is_admin FROM therapists WHERE id = ?", (tid,))
@@ -98,14 +128,27 @@ def _require_sign_in():
             g.therapist = row
         else:
             session.clear()  # account no longer exists
+    elif pid:
+        row = get_db().query_one(
+            "SELECT id, patient_key FROM patients WHERE id = ? AND active = 1", (pid,))
+        if row:
+            g.patient = row
+        else:
+            session.clear()  # patient hidden
     if g.therapist or _is_public(request.path):
         return None
+    if g.patient:
+        if _patient_may(request.path, request.method):
+            return None
+        return (jsonify({"error": "not allowed for patients"}), 403) if _wants_json() else abort(403)
     if get_db().therapist_count() == 0:
         return (jsonify({"error": "no accounts yet", "setup": "/first-run"}), 401) if _wants_json() \
             else redirect(url_for("auth.first_run"))
     if _wants_json():
-        return jsonify({"error": "sign-in required", "login": "/login"}), 401
-    return redirect(url_for("auth.login", next=request.full_path.rstrip("?")))
+        return jsonify({"error": "sign-in required", "login": "/patient-login"}), 401
+    if any(request.path.startswith(p) for p in THERAPIST_PAGES):
+        return redirect(url_for("auth.login", next=request.full_path.rstrip("?")))
+    return redirect(url_for("auth.patient_login"))
 
 
 def admin_required(view):
@@ -162,10 +205,34 @@ def login():
     return render_template("login.html", error=error, username=username), (401 if error else 200)
 
 
+@auth_bp.route("/patient-login", methods=["GET", "POST"])
+def patient_login():
+    """Patient sign-in on the Pi: patient number (key) + password from the therapist."""
+    error = None
+    key = ""
+    if request.method == "POST":
+        key = request.form.get("key", "").strip().upper()
+        brake = "patient:" + key
+        if _locked(brake):
+            error = "Too many failed attempts. Wait a minute and try again."
+        else:
+            patient = get_db().authenticate_patient(key, request.form.get("password", ""))
+            if patient:
+                _failed.pop(brake, None)
+                session.clear()
+                session.permanent = True
+                session["patient_id"] = patient["id"]
+                return redirect(url_for("dashboard"))
+            _failed.setdefault(brake, []).append(time.monotonic())
+            error = "Wrong patient number or password."
+    return render_template("patient_login.html", error=error, key=key), (401 if error else 200)
+
+
 @auth_bp.route("/logout", methods=["GET", "POST"])
 def logout():
+    was_patient = "patient_id" in session
     session.clear()
-    return redirect(url_for("auth.login"))
+    return redirect(url_for("auth.patient_login" if was_patient else "auth.login"))
 
 
 @auth_bp.route("/first-run", methods=["GET", "POST"])

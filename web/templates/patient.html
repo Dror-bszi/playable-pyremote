@@ -6,7 +6,14 @@
 {% if just_created %}
 <div class="message success">New patient created. Key: <strong>{{ patient.patient_key }}</strong> — write it down, you need it to open this patient.</div>
 {% endif %}
-<p class="auth-hint">Created {{ patient.created_at[:10] }}{% if created_by %} by {{ created_by }}{% endif %}.</p>
+{% if new_password %}
+<div class="message success">Patient sign-in for the PlayAble device: number <strong>{{ patient.patient_key }}</strong>, password <strong style="font-family:monospace;font-size:1.2em;letter-spacing:2px;">{{ new_password }}</strong> — give it to the patient now; it is shown only once.</div>
+{% endif %}
+<p class="auth-hint">Created {{ patient.created_at[:10] }}{% if created_by %} by {{ created_by }}{% endif %}.
+   {% if not has_password %}This patient has no sign-in password yet.{% endif %}</p>
+<form method="post" action="{{ url_for('patients.reset_password', key=patient.patient_key) }}" style="margin:6px 0 0;">
+    <button type="submit" class="btn btn-secondary btn-sm">{% if has_password %}Reset patient password{% else %}Create patient password{% endif %}</button>
+</form>
 
 <h2 style="margin-top:22px;">Movements to practise</h2>
 <p class="auth-hint">Tick the movements this patient will practise (usually two). The patient chooses which game button each movement presses, on the patient screen (<b>/play</b>), and can change it during the session. Their last choice is remembered.</p>

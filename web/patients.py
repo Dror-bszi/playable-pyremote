@@ -51,6 +51,7 @@ def patients_new():
     therapist = auth.current_therapist()
     patient = _db().create_patient(therapist["id"] if therapist else None)
     session["new_patient_key"] = patient["patient_key"]
+    session["new_patient_password"] = patient["password"]  # shown once on the patient page
     return redirect(url_for("patients.patient_page", key=patient["patient_key"]))
 
 
@@ -61,6 +62,16 @@ def patients_open():
         return redirect(url_for("patients.patient_page", key=key))
     return render_template("patients.html", key=key, new_key=None,
                            error=f"No patient with key '{key}'." if key else "Enter a patient key."), 404
+
+
+@patients_bp.route("/patients/<key>/reset-password", methods=["POST"])
+def reset_password(key):
+    db = _db()
+    patient = db.get_patient_by_key(key)
+    if not patient:
+        return redirect(url_for("patients.patients_home"))
+    session["new_patient_password"] = db.reset_patient_password(patient["id"])
+    return redirect(url_for("patients.patient_page", key=patient["patient_key"]))
 
 
 @patients_bp.route("/patients/<key>", methods=["GET", "POST"])
@@ -89,6 +100,7 @@ def patient_page(key):
         row = db.query_one("SELECT display_name FROM therapists WHERE id = ?", (patient["created_by"],))
         created_by = row["display_name"] if row else None
     just_created = session.pop("new_patient_key", None) == patient["patient_key"]
+    new_password = session.pop("new_patient_password", None)
     sessions = db.list_sessions(patient["id"])
     for s in sessions:
         s["total_reps"] = sum(db.session_rep_counts(s["id"]).values())
@@ -99,6 +111,8 @@ def patient_page(key):
     return render_template("patient.html", patient=patient, created_by=created_by,
                            movements=movements, labels=MOVEMENT_LABELS, buttons=VALID_BUTTONS,
                            error=error, message=message, just_created=just_created,
+                           new_password=new_password,
+                           has_password=bool(patient.get("password_hash")),
                            movements_saved=db.get_patient_movements(patient["id"]),
                            session_running=get_recorder().status()["active"],
                            start_error=start_error, sessions=sessions), (400 if error else 200)

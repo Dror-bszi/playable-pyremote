@@ -56,6 +56,8 @@ from web.patients import init_patients
 init_patients(app)
 from web.sessions import init_sessions
 init_sessions(app)
+from web.patient_api import init_patient_api
+init_patient_api(app)
 
 # Shared state objects (will be injected by main orchestrator)
 gesture_detector: Optional[GestureDetector] = None

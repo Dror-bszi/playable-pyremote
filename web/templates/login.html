@@ -11,4 +11,5 @@
     <button type="submit" class="btn btn-primary">Sign in</button>
 </form>
 <p class="auth-hint">No account? Ask an admin therapist to add you.</p>
+<p class="auth-hint">Patient? <a href="{{ url_for('auth.patient_login') }}">Patient sign-in</a></p>
 {% endblock %}

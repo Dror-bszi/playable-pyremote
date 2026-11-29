@@ -21,10 +21,30 @@
                 {% if current_therapist.is_admin %}<a href="{{ url_for('auth.therapists') }}">Therapists</a>{% endif %}
                 <a href="{{ url_for('auth.logout') }}">Sign out</a>
             </p>
+            {% elif current_patient %}
+            <p class="user-bar">
+                Patient <strong>{{ current_patient.patient_key }}</strong>
+                <a href="{{ url_for('auth.logout') }}">Sign out</a>
+            </p>
             {% endif %}
         </header>
 
         <div class="dashboard-grid">
+
+            {% if current_patient %}
+            <!-- ── Patient: my movements + session (decision 2026-11-29) ── -->
+            <section class="panel my-session-panel" id="my-session-panel">
+                <h2>My movements</h2>
+                <p class="patient-hint">Your therapist chose these movements. Pick the game button for each one — you can change it any time, also during a session.</p>
+                <div id="my-movements" class="my-movements">Loading…</div>
+                <div id="my-session-status" class="my-session-status"></div>
+                <div class="my-session-buttons">
+                    <button id="btn-my-start" class="btn btn-success">&#9654; Start session</button>
+                    <button id="btn-my-end" class="btn btn-danger hidden">&#9632; End session</button>
+                </div>
+                <div id="my-session-message" class="message hidden"></div>
+            </section>
+            {% endif %}
 
             <!-- ── PS5 Connection ── -->
             <section class="panel ps5-panel">
@@ -169,7 +189,7 @@
             </section>
 
             <!-- ── Threshold Controls ── -->
-            <section class="panel threshold-panel">
+            <section class="panel threshold-panel{% if current_patient %} hidden{% endif %}">
                 <h2>Detection Thresholds</h2>
                 <div class="threshold-controls">
                     <div class="control-group threshold-row">
@@ -193,7 +213,7 @@
             </section>
 
             <!-- ── Gesture Mapping ── -->
-            <section class="panel mapping-panel">
+            <section class="panel mapping-panel{% if current_patient %} hidden{% endif %}">
                 <h2>Gesture Mappings</h2>
                 <div class="mapping-controls">
                     <div class="control-group">
@@ -248,11 +268,12 @@
             const origFetch = window.fetch;
             window.fetch = async function (...args) {
                 const res = await origFetch.apply(this, args);
-                if (res.status === 401) { window.location.href = '/login?next=/'; }
+                if (res.status === 401) { window.location.href = '/patient-login'; }
                 return res;
             };
         })();
     </script>
     <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+    {% if current_patient %}<script src="{{ url_for('static', filename='js/patient.js') }}"></script>{% endif %}
 </body>
 </html>

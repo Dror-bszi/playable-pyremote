@@ -17,17 +17,19 @@ on the patient's device and opens /play there.
 import csv
 import io
 import json
+import logging
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, url_for
 
 from core.session_recorder import (DEFAULT_SESSION_MINUTES, RECORDER, read_mapping_thresholds,
                                    write_mappings_config)
 from core.session_summary import summarize
-from core.storage import now_iso
+from core.storage import VALID_BUTTONS, now_iso
 from web import auth
 from web.patients import MOVEMENT_LABELS
 
 sessions_bp = Blueprint("sessions", __name__)
+logger = logging.getLogger(__name__)
 
 # The recorder used by the screens; tests replace it.
 get_recorder = lambda: RECORDER  # noqa: E731
@@ -98,7 +100,7 @@ def live():
 
 @sessions_bp.route("/play")
 def play():
-    return render_template("play.html", labels=MOVEMENT_LABELS)
+    return render_template("play.html", labels=MOVEMENT_LABELS, buttons=VALID_BUTTONS)
 
 
 @sessions_bp.route("/sessions/<session_id>", methods=["GET", "POST"])
@@ -149,6 +151,37 @@ def api_summary(session_id):
         return jsonify({"error": "not found"}), 404
     s["labels"] = {m: MOVEMENT_LABELS.get(m, m) for m in s["movements"]}
     return jsonify(s)
+
+
+@sessions_bp.route("/api/session/buttons", methods=["POST"])
+def api_buttons():
+    """Patient changes which button each movement presses (during the session).
+
+    Body: {"movements": {movement: button}} for all of the session's movements.
+    Updates the live counter, the game settings (config/mappings.json, picked
+    up by the vision sensor within ~3 s) and the patient's remembered choice.
+    """
+    data = request.get_json(silent=True) or {}
+    movements = data.get("movements")
+    if not isinstance(movements, dict) or not movements:
+        return jsonify({"error": "movements required"}), 400
+    if any(str(b).upper() not in VALID_BUTTONS for b in movements.values()):
+        return jsonify({"error": "unknown button"}), 400
+    rec = get_recorder()
+    st = rec.status()
+    if not st["active"]:
+        return jsonify({"error": "no session is running"}), 409
+    try:
+        new = rec.set_buttons(movements)
+    except (ValueError, RuntimeError) as e:
+        return jsonify({"error": str(e)}), 400
+    kw = {"path": MAPPINGS_PATH} if MAPPINGS_PATH else {}
+    write_mappings_config(new, read_mapping_thresholds(**kw), **kw)
+    try:
+        _db().set_patient_buttons(st["patient_id"], new)
+    except ValueError as e:  # the therapist changed the movement list meanwhile
+        logger.warning(f"Could not remember the patient's buttons: {e}")
+    return jsonify({"ok": True, "movements": new})
 
 
 @sessions_bp.route("/api/session/pause", methods=["POST"])

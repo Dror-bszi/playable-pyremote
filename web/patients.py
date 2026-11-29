@@ -2,7 +2,11 @@
 Patients pages for the therapist UI (step 4).
 
 - /patients               create a new patient, or open one by its key
-- /patients/<key>         the patient's page: key, movements and their buttons
+- /patients/<key>         the patient's page: key and the movements to practise
+
+Decision 2026-11-29 (Ido): the therapist chooses only WHICH movements the patient
+practises; the patient chooses the button for each one on /play (also mid-session).
+The patient's last choice is remembered.
 
 Access rule (decided 2026-11-29): any signed-in therapist can open any patient
 by typing the patient's key. There is deliberately no list of all patients.
@@ -69,22 +73,17 @@ def patient_page(key):
     error = message = None
     movements = db.get_patient_movements(patient["id"])
     if request.method == "POST":
-        chosen = {}
-        for movement in MOVEMENT_LABELS:
-            button = request.form.get(f"button_{movement}", "").strip().upper()
-            if button:
-                chosen[movement] = button
+        chosen = [m for m in MOVEMENT_LABELS if request.form.get(f"move_{m}")]
         if not chosen:
             error = "Choose at least one movement."
+            movements = {}
         else:
             try:
-                db.set_patient_movements(patient["id"], chosen)
+                movements = db.set_patient_movement_list(patient["id"], chosen)
                 message = "Movements saved."
-                movements = chosen
             except ValueError as e:
-                error = ("Each movement needs its own button." if "own button" in str(e)
-                         else str(e))
-                movements = chosen  # keep what the therapist entered
+                error = str(e)
+                movements = {m: "" for m in chosen}  # keep what the therapist ticked
     created_by = None
     if patient["created_by"]:
         row = db.query_one("SELECT display_name FROM therapists WHERE id = ?", (patient["created_by"],))

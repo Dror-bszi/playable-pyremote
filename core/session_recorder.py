@@ -82,6 +82,7 @@ class SessionRecorder:
         self._paused_since: Optional[float] = None
         self._last_rep_mono: Optional[float] = None
         self._counts: Dict[str, int] = {}
+        self._held: set = set()          # movements pressed and not yet released
         self._stop_watch = threading.Event()
         self.last_ended_session_id: Optional[str] = None
         self._last_ended_mono: Optional[float] = None
@@ -146,6 +147,7 @@ class SessionRecorder:
             self._paused_since = None
             self._last_rep_mono = None
             self._counts = {m: 0 for m in movements}
+            self._held = set()
             self._stop_watch = threading.Event()
             if self._watch_interval:
                 threading.Thread(target=self._watch, args=(self._stop_watch, row["id"]),
@@ -204,10 +206,52 @@ class SessionRecorder:
             self._session = None
             self._button_to_movement = {}
             self._counts = {}
+            self._held = set()
             self.last_ended_session_id = sid
             self._last_ended_mono = self._clock()
             logger.info(f"Session ended: {sid} ({reason})")
             return self.db.get_session(sid)
+
+    def set_buttons(self, movements: Dict[str, str]) -> Dict[str, str]:
+        """The patient changes which button each movement presses, mid-session.
+
+        `movements` = {movement: button} for exactly this session's movements,
+        one button each. The change is stored in the session's settings_json
+        ("button_changes": [{time, movements}]) so reports stay correct. A press
+        that is held at the moment of the change is closed with a release now:
+        the vision sensor releases held buttons when it reloads the new mapping
+        (within ~3 s), and that release would otherwise land on the wrong
+        movement. Returns the new mapping.
+        """
+        new = {m: b.upper() for m, b in movements.items()}
+        with self._lock:
+            if self._session is None:
+                raise RuntimeError("no session is running")
+            settings = json.loads(self._session["settings_json"])
+            if set(new) != set(settings["movements"]):
+                raise ValueError("buttons must be given for exactly this session's movements")
+            if len(set(new.values())) != len(new):
+                raise ValueError("each movement needs its own button")
+            if new == settings["movements"]:
+                return new
+            t = now_iso()
+            for movement in sorted(self._held):
+                key = MOVEMENT_THRESHOLD_KEY.get(movement)
+                self.db.insert("events", {
+                    "id": new_id(), "time": t, "session_id": self._session["id"],
+                    "patient_id": self._session["patient_id"], "movement": movement,
+                    "event": "release", "value": None,
+                    "threshold": self._thresholds.get(key) if key else None,
+                })
+            self._held = set()
+            settings["movements"] = new
+            settings.setdefault("button_changes", []).append({"time": t, "movements": new})
+            self._session["settings_json"] = dumps(settings)
+            self.db.execute("UPDATE sessions SET settings_json = ?, updated_at = ?, synced_at = NULL "
+                            "WHERE id = ?", (self._session["settings_json"], t, self._session["id"]))
+            self._button_to_movement = {b: m for m, b in new.items()}
+            logger.info(f"Session {self._session['id']}: patient changed buttons to {new}")
+            return new
 
     def status(self) -> Dict[str, Any]:
         """Live state for the screens (polled about once a second)."""
@@ -251,6 +295,12 @@ class SessionRecorder:
                 movement = self._button_to_movement.get(button.upper())
                 if movement is None:
                     return  # button not part of this patient's movements
+                if action == "release":
+                    if movement not in self._held:
+                        return  # no open press (e.g. already closed by set_buttons)
+                    self._held.discard(movement)
+                elif action == "press":
+                    self._held.add(movement)
                 key = MOVEMENT_THRESHOLD_KEY.get(movement)
                 self.db.insert("events", {
                     "id": new_id(), "time": now_iso(), "session_id": self._session["id"],

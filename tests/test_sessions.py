@@ -50,8 +50,11 @@ class SessionScreensTests(unittest.TestCase):
         self.db.create_therapist("dana", "Dana L", "password1", is_admin=True)
         self.c.post("/login", data={"username": "dana", "password": "password1"})
         self.c.post("/patients/new")
-        self.c.post("/patients/P01", data={"button_right_elbow_raise": "CIRCLE",
-                                           "button_mouth_open": "CROSS"})
+        # Therapist ticks the movements; the patient's button choice (as if made on /play
+        # earlier) is stored as their last choice.
+        self.c.post("/patients/P01", data={"move_right_elbow_raise": "1", "move_mouth_open": "1"})
+        self.pid = self.db.get_patient_by_key("P01")["id"]
+        self.db.set_patient_buttons(self.pid, {"right_elbow_raise": "CIRCLE", "mouth_open": "CROSS"})
 
     def tearDown(self):
         self.db.close()
@@ -144,6 +147,62 @@ class SessionScreensTests(unittest.TestCase):
         self.assertIn("/login", self.c.get("/play").headers["Location"])
         self.assertEqual(self.c.post("/api/session/finish").status_code, 401)
         self.assertEqual(self.c.get("/api/session/status").status_code, 401)
+
+
+    # -- patient chooses the buttons (decision 2026-11-29)
+
+    def test_patient_changes_buttons_mid_session(self):
+        self.start()
+        self.rec.on_event("CIRCLE", "press")          # elbow, still held
+        r = self.c.post("/api/session/buttons",
+                        json={"movements": {"right_elbow_raise": "SQUARE", "mouth_open": "CROSS"}})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["movements"], {"right_elbow_raise": "SQUARE", "mouth_open": "CROSS"})
+        with open(self.mappings) as fh:   # game settings follow the patient's choice
+            self.assertEqual(json.load(fh)["mappings"], {"right_elbow_raise": "SQUARE", "mouth_open": "CROSS"})
+        self.assertEqual(self.db.get_patient_movements(self.pid),   # remembered for next time
+                         {"right_elbow_raise": "SQUARE", "mouth_open": "CROSS"})
+        self.rec.on_event("CIRCLE", "release")        # late release of the old button: ignored
+        self.rec.on_event("SQUARE", "press")          # new button counts for the elbow
+        st = self.c.get("/api/session/status").get_json()
+        self.assertEqual(st["movements"], {"right_elbow_raise": "SQUARE", "mouth_open": "CROSS"})
+        self.assertEqual(st["counts"]["right_elbow_raise"], 2)
+        ev = self.db.session_events(st["session_id"])
+        self.assertEqual([(e["movement"], e["event"]) for e in ev],
+                         [("right_elbow_raise", "press"), ("right_elbow_raise", "release"),
+                          ("right_elbow_raise", "press")])
+        settings = json.loads(self.db.get_session(st["session_id"])["settings_json"])
+        self.assertEqual(len(settings["button_changes"]), 1)
+
+    def test_buttons_must_be_unique_and_complete(self):
+        self.start()
+        bad = [{"right_elbow_raise": "CROSS", "mouth_open": "CROSS"},   # same button twice
+               {"right_elbow_raise": "SQUARE"},                          # missing a movement
+               {"right_elbow_raise": "XX", "mouth_open": "CROSS"}]      # unknown button
+        for m in bad:
+            self.assertEqual(self.c.post("/api/session/buttons", json={"movements": m}).status_code, 400)
+        self.assertEqual(self.db.get_patient_movements(self.pid),
+                         {"right_elbow_raise": "CIRCLE", "mouth_open": "CROSS"})
+
+    def test_buttons_need_a_running_session(self):
+        r = self.c.post("/api/session/buttons",
+                        json={"movements": {"right_elbow_raise": "SQUARE", "mouth_open": "CROSS"}})
+        self.assertEqual(r.status_code, 409)
+
+    def test_next_session_starts_with_last_choice(self):
+        self.start()
+        self.c.post("/api/session/buttons",
+                    json={"movements": {"right_elbow_raise": "TRIANGLE", "mouth_open": "R1"}})
+        self.c.post("/api/session/end", json={})
+        self.start()
+        with open(self.mappings) as fh:
+            self.assertEqual(json.load(fh)["mappings"], {"right_elbow_raise": "TRIANGLE", "mouth_open": "R1"})
+
+    def test_play_page_offers_buttons(self):
+        self.start()
+        page = self.c.get("/play").data.decode()
+        self.assertIn("chooseButton", page)
+        self.assertIn('"TRIANGLE"', page)
 
 
 if __name__ == "__main__":

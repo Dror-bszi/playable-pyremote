@@ -88,32 +88,38 @@ class PatientPagesTests(unittest.TestCase):
         self.assertNotIn("P03", page)  # the hint text mentions P01/P02 as examples only
 
     def test_save_movements(self):
+        """Therapist ticks movements only; buttons get defaults until the patient picks."""
         self.login()
         self.client.post("/patients/new")
         pid = self.db.get_patient_by_key("P01")["id"]
-        r = self.client.post("/patients/P01", data={"button_right_elbow_raise": "CIRCLE",
-                                                    "button_mouth_open": "CROSS"})
+        r = self.client.post("/patients/P01", data={"move_right_elbow_raise": "1",
+                                                    "move_mouth_open": "1"})
         self.assertEqual(r.status_code, 200)
         self.assertIn(b"Movements saved", r.data)
-        self.assertEqual(self.db.get_patient_movements(pid),
-                         {"right_elbow_raise": "CIRCLE", "mouth_open": "CROSS"})
+        saved = self.db.get_patient_movements(pid)
+        self.assertEqual(set(saved), {"right_elbow_raise", "mouth_open"})
+        self.assertEqual(len(set(saved.values())), 2)            # one button each
+        self.assertNotIn(b'name="button_', r.data)                # no button choice for the therapist
 
-    def test_same_button_twice_is_refused(self):
+    def test_patient_choice_kept_when_therapist_edits(self):
         self.login()
         self.client.post("/patients/new")
         pid = self.db.get_patient_by_key("P01")["id"]
-        r = self.client.post("/patients/P01", data={"button_right_elbow_raise": "CIRCLE",
-                                                    "button_mouth_open": "CIRCLE"})
-        self.assertEqual(r.status_code, 400)
-        self.assertIn(b"Each movement needs its own button", r.data)
-        self.assertEqual(self.db.get_patient_movements(pid), {})
+        self.client.post("/patients/P01", data={"move_right_elbow_raise": "1", "move_mouth_open": "1"})
+        self.db.set_patient_buttons(pid, {"right_elbow_raise": "TRIANGLE", "mouth_open": "R1"})
+        # therapist adds a movement: the patient's existing choices stay, the new one gets a free default
+        self.client.post("/patients/P01", data={"move_right_elbow_raise": "1", "move_mouth_open": "1",
+                                                "move_left_elbow_raise": "1"})
+        saved = self.db.get_patient_movements(pid)
+        self.assertEqual(saved["right_elbow_raise"], "TRIANGLE")
+        self.assertEqual(saved["mouth_open"], "R1")
+        self.assertNotIn(saved["left_elbow_raise"], ("TRIANGLE", "R1"))
 
-    def test_bad_button_and_empty_refused(self):
+    def test_empty_refused(self):
         self.login()
         self.client.post("/patients/new")
-        r = self.client.post("/patients/P01", data={"button_mouth_open": "X"})
-        self.assertEqual(r.status_code, 400)
         r = self.client.post("/patients/P01", data={})
+        self.assertEqual(r.status_code, 400)
         self.assertIn(b"at least one movement", r.data)
 
     def test_hidden_patient_cannot_be_opened(self):

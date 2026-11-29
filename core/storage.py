@@ -162,6 +162,9 @@ VALID_BUTTONS = ("CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L1", "L2", "R1", "R2"
 
 THRESHOLD_KEYS = ("delta_threshold", "raise_minimum", "shrug_minimum", "mouth_open_minimum")
 
+# Buttons given to a newly prescribed movement until the patient picks their own
+DEFAULT_BUTTON_ORDER = ("CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "R1", "L1", "R2", "L2")
+
 
 def now_iso() -> str:
     """Current time, ISO 8601 UTC with milliseconds."""
@@ -339,6 +342,42 @@ class Database:
                     "id": new_id(), "patient_id": patient_id, "movement": movement,
                     "button": button.upper(), "active": 1, "created_at": t, "updated_at": t,
                 })
+
+    def set_patient_movement_list(self, patient_id: str, movements: List[str]):
+        """Therapist chooses WHICH movements the patient practises (no buttons).
+
+        Decision 2026-11-29: the patient chooses the buttons (see
+        set_patient_buttons). A movement the patient already had keeps the
+        patient's last button; a new movement gets the first free default button.
+        """
+        if not movements:
+            raise ValueError("choose at least one movement")
+        unknown = set(movements) - set(MOVEMENT_THRESHOLD_KEY)
+        if unknown:
+            raise ValueError(f"unknown movement(s): {sorted(unknown)}")
+        with self._lock:
+            current = self.get_patient_movements(patient_id)
+            chosen = {m: current[m] for m in movements if m in current}
+            free = [b for b in DEFAULT_BUTTON_ORDER if b not in chosen.values()]
+            for m in movements:
+                if m not in chosen:
+                    chosen[m] = free.pop(0)
+            self.set_patient_movements(patient_id, chosen)
+            return chosen
+
+    def set_patient_buttons(self, patient_id: str, buttons: Dict[str, str]):
+        """Patient chooses the button for each of their movements.
+
+        `buttons` must cover exactly the patient's current movements, one
+        button each. Stored as the patient's last choice (used next session).
+        """
+        current = self.get_patient_movements(patient_id)
+        if set(buttons) != set(current):
+            raise ValueError("buttons must be given for exactly the patient's movements")
+        if buttons == {m: current[m] for m in buttons}:
+            return current
+        self.set_patient_movements(patient_id, {m: buttons[m] for m in current})
+        return self.get_patient_movements(patient_id)
 
     def get_patient_movements(self, patient_id: str) -> Dict[str, str]:
         rows = self.query("SELECT movement, button FROM patient_movements "

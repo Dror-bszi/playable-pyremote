@@ -8,23 +8,17 @@
 {% endif %}
 <p class="auth-hint">Created {{ patient.created_at[:10] }}{% if created_by %} by {{ created_by }}{% endif %}.</p>
 
-<h2 style="margin-top:22px;">Movements and buttons</h2>
-<p class="auth-hint">Choose a button for each movement this patient will practise (usually two). Each movement needs its own button, so the reps can be counted per movement.</p>
+<h2 style="margin-top:22px;">Movements to practise</h2>
+<p class="auth-hint">Tick the movements this patient will practise (usually two). The patient chooses which game button each movement presses, on the patient screen (<b>/play</b>), and can change it during the session. Their last choice is remembered.</p>
 <form method="post" class="auth-form">
     <table class="auth-table">
-        <thead><tr><th>Movement</th><th>Button</th></tr></thead>
+        <thead><tr><th></th><th>Movement</th><th>Patient's button (last choice)</th></tr></thead>
         <tbody>
         {% for m, label in labels.items() %}
             <tr>
-                <td><label for="button_{{ m }}" style="font-weight:400;margin:0;">{{ label }}</label></td>
-                <td>
-                    <select id="button_{{ m }}" name="button_{{ m }}" class="patient-select">
-                        <option value="">— not used —</option>
-                        {% for b in buttons %}
-                        <option value="{{ b }}" {% if movements.get(m) == b %}selected{% endif %}>{{ b }}</option>
-                        {% endfor %}
-                    </select>
-                </td>
+                <td><input type="checkbox" id="move_{{ m }}" name="move_{{ m }}" value="1" {% if m in movements %}checked{% endif %}></td>
+                <td><label for="move_{{ m }}" style="font-weight:400;margin:0;">{{ label }}</label></td>
+                <td>{{ movements_saved.get(m, '') }}</td>
             </tr>
         {% endfor %}
         </tbody>
@@ -51,7 +45,7 @@
     </table>
     {% if start_error %}<div class="message error">{{ start_error }}</div>{% endif %}
     <button type="submit" class="btn btn-success">▶ Start session</button>
-    <p class="auth-hint">Starting writes this patient's movements and buttons to the game settings. Then open <b>/play</b> on the patient's screen.</p>
+    <p class="auth-hint">Starting writes this patient's movements and their last button choice to the game settings. Then open <b>/play</b> on the patient's screen, where the patient can change the buttons.</p>
 </form>
 {% endif %}
 

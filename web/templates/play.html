@@ -33,6 +33,9 @@ h1 { font-size: 1.6rem; opacity: .9; margin-bottom: 10px; }
 .summary .line { font-size: 1.15rem; color: #555; margin-top: 6px; }
 .better { color: #2e7d32 !important; font-weight: 700; }
 .hidden { display: none !important; }
+.btn-pick { margin-top: 10px; font-size: 1.1rem; color: #555; }
+.btn-pick select { font-size: 1.2rem; padding: 6px 10px; border-radius: 10px; border: 2px solid #667eea; margin-left: 6px; }
+.btn-msg { font-size: 1rem; margin-top: 4px; min-height: 1.2em; color: #2e7d32; }
 </style>
 </head>
 <body>
@@ -62,7 +65,45 @@ h1 { font-size: 1.6rem; opacity: .9; margin-bottom: 10px; }
 <script>
 const fmt = s => { s = Math.max(0, Math.round(s)); return String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0'); };
 const show = id => ['waiting','running','summary'].forEach(x => document.getElementById(x).classList.toggle('hidden', x !== id));
-let shownSummary = null, currentSession = null;
+let shownSummary = null, currentSession = null, cardsKey = null;
+const BUTTONS = {{ buttons|tojson }};
+let mapping = {};   // movement -> button, as last confirmed by the server
+
+// Build the cards once per session (and when the movement list changes), so the
+// 1-second polling only updates numbers and never resets a button the patient is choosing.
+function buildCards(st) {
+    cardsKey = st.session_id + '|' + Object.keys(st.movements).join(',');
+    document.getElementById('cards').innerHTML = Object.keys(st.movements).map(m => {
+        const opts = BUTTONS.map(b => `<option value="${b}">${b}</option>`).join('');
+        return `<div class="card" id="card-${m}"><div class="name">${st.labels[m]}</div>` +
+               `<div class="count">0</div><div class="goalbox"></div>` +
+               `<div class="btn-pick">Button <select data-m="${m}">${opts}</select></div>` +
+               `<div class="btn-msg"></div></div>`;
+    }).join('');
+    document.querySelectorAll('#cards select').forEach(sel => sel.onchange = () => chooseButton(sel.dataset.m, sel.value));
+}
+
+// The patient picks a button. If another movement already uses it, the two swap.
+async function chooseButton(m, button) {
+    const next = Object.assign({}, mapping);
+    const other = Object.keys(next).find(k => k !== m && next[k] === button);
+    if (other) next[other] = mapping[m];
+    next[m] = button;
+    let ok = false;
+    try {
+        const r = await fetch('/api/session/buttons', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                       body: JSON.stringify({movements: next})});
+        ok = r.ok;
+        if (ok) mapping = (await r.json()).movements;
+    } catch (e) {}
+    for (const k of Object.keys(mapping)) {
+        const card = document.getElementById('card-' + k);
+        if (!card) continue;
+        card.querySelector('select').value = mapping[k];
+        card.querySelector('.btn-msg').textContent =
+            (k === m || k === other) ? (ok ? 'Saved ✓' : 'Could not change, try again') : '';
+    }
+}
 
 async function poll() {
     let st;
@@ -72,11 +113,16 @@ async function poll() {
         show('running');
         document.getElementById('timer').textContent = fmt(st.remaining_seconds);
         document.getElementById('paused').classList.toggle('hidden', !st.paused);
-        document.getElementById('cards').innerHTML = Object.keys(st.movements).map(m => {
+        if (cardsKey !== st.session_id + '|' + Object.keys(st.movements).join(',')) buildCards(st);
+        mapping = Object.assign({}, st.movements);
+        Object.keys(st.movements).forEach(m => {
+            const card = document.getElementById('card-' + m);
             const n = st.counts[m] || 0, goal = st.goal && st.goal[m];
-            const bar = goal ? `<div class="bar"><div style="width:${Math.min(100, 100*n/goal)}%"></div></div><div class="goal">${n >= goal ? 'Goal reached! ' : ''}Goal: ${goal}</div>` : '';
-            return `<div class="card"><div class="name">${st.labels[m]}</div><div class="count">${n}</div>${bar}</div>`;
-        }).join('');
+            card.querySelector('.count').textContent = n;
+            card.querySelector('.goalbox').innerHTML = goal ? `<div class="bar"><div style="width:${Math.min(100, 100*n/goal)}%"></div></div><div class="goal">${n >= goal ? 'Goal reached! ' : ''}Goal: ${goal}</div>` : '';
+            const sel = card.querySelector('select');
+            if (document.activeElement !== sel) sel.value = st.movements[m];
+        });
     } else if (currentSession && shownSummary !== currentSession) {
         shownSummary = currentSession;
         showSummary(currentSession);

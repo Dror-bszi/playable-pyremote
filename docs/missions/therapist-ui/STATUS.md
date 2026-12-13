@@ -7,8 +7,8 @@
 | Code branch | `therapist-ui` (created by Yonatan; the team convention is `feature/<id>`) |
 | Report sections | 4.4 calibration, 4.6 game profiles, 4.7 dashboard · Table I O4. Targets served: calibration ≤ 3 min per movement; 20-min session without failure; SUS ≥ 65 |
 | State | 🔄 in progress |
-| Last update | 2026-11-29 by Ido (Claude session) |
-| Last code commit | `71c678c` on `therapist-ui` (pushed): patient sign-in on the Pi (Ido). Before: `b353a62` patient chooses buttons, `506dce8`, `6a14bc3`, `c396d14` |
+| Last update | 2026-12-13 by Ido (Claude session): cloud DB, therapist app, Pi sync, patient dashboard, movement on/off – committed and pushed |
+| Last code commit | `3aeac4d` on `therapist-ui` (pushed): Pi cloud sync + patient sign-in + movement on/off. Before: `c220795` cloud DB + therapist app, `bcbd8f6` B1 fix, `71c678c` |
 
 ## 1. Goal and definition of done
 - Goal: turn the existing Flask dashboard into a tool physiotherapists use in a real session. They sign in, open a patient with the patient's key, set the patient's movements and thresholds, run a session with live repetition counts, and see a session summary and progress across sessions. Data is saved on the Pi and synced to an outside cloud service.
@@ -43,9 +43,13 @@
 | 4 | Patients: create a patient (system assigns the ID key); open a patient by key | ✅ | `web/patients.py`, `patients.html`, `patient.html`. No list of all patients (open by key only). Changed 2026-11-29 (Ido, `b353a62`): the therapist ticks movements only; buttons are the patient's (step 4b) |
 | 4b | Patient chooses the button per movement on `/play`, also mid-session; last choice remembered | ✅ | Ido, `b353a62`. 5 new tests (54 total) |
 | 4c | **New arch step 1:** patient sign-in on the Pi (key + generated password), patient dashboard panel "My movements" (buttons, Start / End session, live counts), patient permissions | ✅ | Ido, `71c678c`. `web/patient_api.py`, `/patient-login`, schema v3 (`patients.password_hash`). 63 tests. Tried by Ido in the browser: works |
-| 4d | New arch step 2: Supabase project + tables (patients, movements, sessions, events) with row-level security per therapist | ⬜ | Needs Ido/Yonatan to create the Supabase account (shared) |
-| 4e | New arch step 3: sync Pi ↔ cloud (down: patients/movements/password hashes; up: sessions/events after each session, retry offline) | ⬜ | Replaces step 12 |
-| 4f | New arch step 4: therapist site in the cloud (create patients, movements, progress per patient) | ⬜ | Then the therapist pages on the Pi can be removed |
+| 4d | **Cloud DB (Supabase)**: therapists (Supabase auth), patients (full name, username, password hash, must_change_password), patient_shares, patient_movements, patient_buttons, sessions + session_counts, devices; RLS: own + shared patients, Pi device limited | ✅ | 2026-12-13: project `jgtpbxtnkwmttjgfhnym` (Frankfurt, Ido's account). `supabase/migrations/20261213000000_therapist_app.sql` (hash in `patient_secrets`, patients via `create_patient()`, Pi via `device_*` functions). Tests `supabase/tests/`: 37/37 therapist rules, 25/25 Pi functions. Email confirmation OFF for development |
+| 4e | **Therapist web app** (static site + Supabase, installable): sign-up/in, my patients (search, shared tag), new patient (name, username, first password, movements), patient page (edit, reset password, share/unshare, delete), sessions list + reps chart + session page + delete | ✅ | 2026-12-13 `therapist-app/` (static, Supabase JS). Tested in Chrome end to end. **Not hosted online yet** (runs on localhost); see `therapist-app/README.md` |
+| 4f | **Pi sync**: down patients/hashes/movements/deletions; up finished sessions + changed passwords; offline queue; device key on a technician screen | ✅ | 2026-12-13 `core/cloud_sync.py` + staff screen `/cloud` (`web/cloud.py`). Pi registered as device `playable-c0e1`; `config/cloud.json` on the Pi (git-ignored). Sync every 60 s + on sign-in / button / session end. Tests `tests/test_cloud_sync.py` (14) |
+| 4g | **Patient dashboard refresh**: username + password sign-in, forced new password on first sign-in, connection steps (PS5 → controller → ready), prompt to start a session, "My sessions" (reps + time); therapist pages removed from the Pi, technician screen kept (WiFi, PSN, PS5, device key) | ✅ | 2026-12-13 username sign-in, forced new password (`/patient/password`), Getting-ready steps, no-session warning, My sessions; local therapist login renamed Staff (Patients link removed from the nav, old pages still reachable). Tests `tests/test_patient_cloud.py` (9) |
+| 4h | Fix B1 (mouth/shrug thresholds not applied on reload, `core/vision_sensor.py:136,407`) so per-patient thresholds work | ✅ | 2026-12-13 `core/vision_sensor.py` `_apply_thresholds`; test `tests/test_vision_thresholds.py` |
+| 4i | Migration (P01–P03), offline end-to-end test, checking guide | 🔄 | Live Pi on schema 4, old P01–P03 kept (local, not in the cloud). Offline end-to-end not tested on the real Pi (unit-tested only). Old therapist pages on the Pi not removed (Yonatan's call) |
+| 4j | **Patient turns movements on/off** (Ido, 2026-12-13): switch per movement on the patient dashboard, remembered, also mid-session; off = not detected, not counted, not in reports ("–"); 0 on = can play with the controller but no session | ✅ | `3aeac4d`. Played 2026-12-13 14:38: only right elbow on → 18 reps, uploaded with right elbow only; FPS 29.2 without mouth_open (23.7 with it) |
 | 5 | Per-frame movement values (range of motion) | ⏸ not now | Ido doesn't know yet if he will add them. Build without them |
 | 6 | Repetition counter: count every press sent to the PS5, per movement | ✅ | `core/session_recorder.py`, hooked into `core/vision_sensor.py` (4 places a button event is sent) |
 | 7 | Live session screen (therapist): counter per movement, Start / Pause / End, optional goal | ✅ | `web/sessions.py`, `session_live.html`. Also: time left, reps/min, "no rep for 60 s" warning, notes saved automatically |
@@ -101,6 +105,7 @@ Run the checking guide §9 on the Pi (needs Yonatan to commit + push first), esp
 | 2026-11-29 | Each student merges into `main` when their mission is finished | Team rule (Yonatan + Ido) |
 | 2026-11-29 | **New architecture**: therapist site in the cloud (Supabase), patient signs in on the clinic Pi (one Pi per clinic), patient starts / ends sessions, sessions sync up, patients/movements sync down. Patient password generated by the system; offline sign-in from a local copy | Ido + Yonatan's plan; free; therapists can follow patients from anywhere. See §1b |
 | 2026-11-29 | **The therapist chooses only the movements; the patient chooses which button each movement presses.** The patient can change it mid-session; the system remembers the patient's last choice; not per game. Replaces "movements + buttons per patient set by the therapist" (step 4) | Ido: the therapist decides what to practise, the patient decides how it plays in the game |
+| 2026-12-13 | **Therapist app decisions (Ido)**: patients have a full name (no medical issue) in the cloud; each therapist sees own patients and can share one (shared = edit, not delete); no admin; open therapist sign-up for now; therapist sets patient username + first password, patient must change it on first sign-in, therapist can reset, last edit wins; default thresholds for now; clinic only; patient sees reps + time only; English; therapist can delete patients and sessions | Replaces "no names on the Pi", "open patient by key" and "patients are never deleted" |
 
 ## 7. Open questions and blockers
 - [ ] How should the data be presented to physiotherapists (session summary, progress)? (Yonatan, with Soroka input)
@@ -258,6 +263,8 @@ Write what failed (step number + what you saw) under §7, and one line in §10 S
 ## 10. Session log
 | Date | Who | What was done | Commit |
 |---|---|---|---|
+| 2026-12-13 | Ido + Claude | Played 2 sessions as `gay.shapiro` (306 reps / 9 min, then 18 reps with only right elbow on); sign-in of a just-created patient fixed; movement on/off added | `3aeac4d` |
+| 2026-12-13 | Ido + Claude | Built steps 4d–4h: Supabase schema (62 cloud tests), therapist app, Pi cloud sync, patient sign-in/password/My sessions, B1 fix. Deployed to the Pi (backup `~/backups/before-cloud-*`). 88 Pi tests pass | `bcbd8f6`, `c220795`, `3aeac4d` |
 | 2026-11-29 | Yonatan + Claude | Planning: reviewed Ido's branch; agreed event format and rep definition with Ido; decided access by patient key, storage (Pi then outside cloud), English UI | `859d89f` (no code yet) |
 | 2026-11-29 | Yonatan + Claude | Branch updated with Ido's work (Yonatan). Added SQLite storage, session recorder (reps per movement), vision hook, tests | not committed |
 | 2026-11-29 | Yonatan + Claude | Patient key locked (unique, never changes, never reused); test that only movements are counted; therapist sign-in (step 3) | not committed |

@@ -6,8 +6,8 @@
 | Owner | Ido (backup: Yonatan) |
 | Code branch | `feature/latency-reduction` |
 | Report sections | O2 (p95 latency t0→t4 < 150 ms), O3 (release ≤ 200 ms on tracking loss), Table II processing rate (≥ 25 fps); 4.2 model choice, 4.5 state machine, 4.8 latency model; tests 3, 4, 7 |
-| State | 🔄 in progress, paused until the Pi has a cooler |
-| Last update | 2026-11-29 16:30 by Ido (Claude session) |
+| State | 🔄 in progress: cooler installed, re-measured (press 88 ms median / 105 ms p95, 26.7 FPS) |
+| Last update | 2026-12-13 12:05 by Ido (Claude session) |
 | Last code commit | `1f6e445` on `feature/latency-reduction` (pushed: yes), merged into `main` as `7a9ef76` |
 
 ## 1. Goal and definition of done
@@ -29,7 +29,7 @@
 | 4 | Pose-lite + on-demand FaceMesh instead of Holistic | ✅ | 375 → 176 ms, 8.9 → 19.6 FPS |
 | 5 | mouth_open distance-independent (lip gap / face height) | ✅ | Threshold 0.10, first guess |
 | 6 | Continuous autofocus + lens position logging | ✅ | Real blur cause was a dirty lens |
-| 7 | Install Active Cooler, re-measure on a non-throttled Pi | ⛔ | Cooler ordered, arrives next week |
+| 7 | Install Active Cooler, re-measure on a non-throttled Pi | ✅ | 2026-12-13: 52–59 °C, 2.4 GHz, `throttled=0x0`. Press 116 → **88 ms** median, 138 → **105 ms** p95; 21 → **26.7 FPS** (run_20261213_114906) |
 | 8 | Debounce rework: hysteresis + time-based confirm + min hold | ✅ | Press 177 → 116 ms; mouth flicker fixed; release on tracking loss |
 | 9 | Tune mouth_open thresholds with data | ⬜ | 0.10 on / 0.06 off works for Ido; check with other people |
 | 10 | 240 fps phone video for true end-to-end latency (incl. network, PS5, TV) | ⬜ | |
@@ -38,8 +38,10 @@
 
 ## 3. Current state
 - Works now: Pose-lite + FaceMesh, time-based debounce with hysteresis, release on tracking loss.
-  **Press latency 116 ms median / 138 ms p95** (exposure of the first gesture frame → Remote Play send), 21 FPS.
-  Release 246 ms median (by design: 150 ms absence). Measured on a **thermally throttled** Pi (85 °C, 1.5 GHz).
+  **Press latency 88 ms median / 105 ms p95** (exposure of the first gesture frame → Remote Play send), **26.7 FPS**,
+  inference 36 ms median. Release 224 ms median / 238 ms p95 (by design: 150 ms absence + min hold).
+  Measured 2026-12-13 with the Active Cooler (52–59 °C, 2.4 GHz, not throttled), 56 presses (43 elbow, 13 mouth).
+  Before the cooler (85 °C, 1.5 GHz): press 116 / 138 ms, 21 FPS.
 - Half done: nothing.
 - Known bugs (this mission):
   - Analyzer mixes press and release events in `event_*` rows. Split by action (done ad hoc on 2026-11-29, not in the script yet).
@@ -71,15 +73,15 @@
   `config/ps5_config.json`, uncommitted on purpose (live config).
 - On the Pi: latency runs in `~/playable/latency_logs/` (git-ignored): run_20261129_125237 (Holistic),
   run_20261129_135730 (Pose+FaceMesh), run_20261129_140700 (mouth test), run_20261129_141321 (sharp image),
-  run_20261129_154053 (new debounce). Logging is **ON** until the next reboot.
+  run_20261129_154053 (new debounce), **run_20261213_114906 (cooler, 2026-12-13)**. Logging is **ON** until the next reboot.
 - Bluetooth on the Pi: old entries removed (incl. `BC:C7:46:7D:51:0D`). Paired, bonded, untrusted: `14:3A:9A:8D:DD:D5`, `50:EE:32:19:FB:EC`.
-- The Pi is on **`main` at `97db2b2`** (2026-11-29 16:24), so no uncommitted code. Old local branches (`perf/*`, `feature/latency-reduction`) remain unused. Old local branches
+- The Pi is on **`therapist-ui` at `71c678c`** (contains all of `main`, incl. the latency code), no uncommitted code. Old local branches (`perf/*`, `feature/latency-reduction`) remain unused. Old local branches
   `perf/latency-instrumentation` and `perf/pose-plus-facemesh` are still on the Pi, unused, not deleted.
 
 ## 5. Next step
-When the Active Cooler is installed: boot, check `vcgencmd measure_temp` / `get_throttled` under load, turn logging on (§9),
-record a 5-minute play session, and compare with run_20261129_154053 (same code, throttled). Then decide whether step 11
-(capture thread) is still needed, or whether the mission can close (steps 9, 10, 12).
+Cooler done (step 7). Press latency now meets the software target with margin (p95 105 ms), so step 11 (capture thread)
+is **not needed**. Remaining: step 9 (mouth_open thresholds with other people), step 10 (240 fps phone video for true
+end-to-end latency incl. network, PS5 and TV), fix the analyzer press/release split in the script, then close the mission.
 
 ## 6. Decisions
 | Date | Decision | Why |
@@ -130,12 +132,27 @@ vcgencmd measure_temp; vcgencmd get_throttled; vcgencmd measure_clock arm
 ## 10. Session log
 | Date | Who | What was done | Commit |
 |---|---|---|---|
+| 2026-12-13 12:05 | Ido + Claude | Active Cooler installed; re-measured: press 88 / 105 ms (median / p95), 26.7 FPS, not throttled | `71c678c` (no code change) |
 | 2026-11-29 16:30 | Ido + Claude | BT fix (`fix/bt-pairing`): Grab-only connect, bonded pairing, per-MAC Connected; merged both branches into `main`; Pi on `main` | `97db2b2` |
 | 2026-11-29 15:55 | Ido + Claude | Debounce rework + hysteresis + release on tracking loss; play-tested; BT pairing issue found (scan bug), controllers re-paired | `1f6e445` |
 | 2026-11-29 15:30 | Ido + Claude | Pi switched to `feature/latency-reduction` from GitHub (live config kept). Still no cooler: 85.1 °C, throttled at 1.5 GHz after 8 min | `36dbdc4` |
 | 2026-11-29 | Ido + Claude | Camera reseated; PS5 connect fixed (PS5 was on a Guest user); instrumentation; Holistic → Pose+FaceMesh (375 → 176 ms); mouth_open fix; autofocus; lens cleaned; overheating found, Pi shut down | `36dbdc4` |
 
 ## 11. Detailed log (moved from docs/WORKLOG.md)
+
+### 2026-12-13
+
+**19. Cooler installed, re-measured** (run_20261213_114906, ~12 min, Pi on `therapist-ui` @ `71c678c`, `pose_face`).
+Thermals: 50–59 °C under load, fan ~2,000–2,100 RPM, 2.4 GHz, `get_throttled` = `0x0` (was 85 °C, 1.5 GHz).
+Frames (19,080): **26.7 FPS** (was 21), inference 36.3 / 42.0 ms (median / p95), camera → Python 17.5 ms, pose found 97%,
+face found 85% of FaceMesh frames. Events split by action (ad hoc script, analyzer still mixes them):
+**press 88.4 / 104.6 ms** (median / p95, min 78, max 119, n = 56; elbow→CROSS 86 / 102, mouth→TRIANGLE 98 / 109),
+debounce 42 / 45 ms; **release 224 / 238 ms** (debounce 167 / 179, by design). Pipe hop + Remote Play send < 2 ms.
+Holds: elbow min 203 ms, median 371 ms (14 of 43 under 300 ms, all ≥ min hold); mouth min 310 ms. No flicker seen.
+Other commands in the log (419 presses/releases) came from the physical controller `14:3A:9A:8D:DD:D5` (Grab worked;
+`50:EE:32:19:FB:EC` did not connect within 60 s). Remote Play to PS5 192.168.1.8 as Roussoj123; ~10 "Version not accepted"
+errors at connect, known and harmless. The game was played without a patient session (two failed patient sign-ins,
+401), so nothing was recorded in `sessions`.
 
 ### 2026-11-29
 

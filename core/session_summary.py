@@ -49,6 +49,8 @@ def summarize(db: Database, session_id: str) -> Optional[Dict[str, Any]]:
     events = db.session_events(session_id)
     settings = json.loads(s["settings_json"])
     movements: Dict[str, str] = settings.get("movements", {})
+    if "used" in settings:  # movements the patient kept turned off are not part of the summary
+        movements = {m: b for m, b in movements.items() if m in settings["used"]}
     goal = json.loads(s["goal_json"]) if s["goal_json"] else {}
 
     start = _t(s["started_at"])

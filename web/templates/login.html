@@ -1,7 +1,8 @@
 {% extends "auth_base.html" %}
 {% block title %}Sign in – PlayAble{% endblock %}
 {% block content %}
-<h2>Therapist sign-in</h2>
+<h2>Staff sign-in</h2>
+<p class="auth-hint">For clinic staff who set up this device (WiFi, PS5, cloud). Therapists manage patients in the PlayAble therapist app.</p>
 <form method="post" class="auth-form">
     <label for="username">Username</label>
     <input type="text" id="username" name="username" value="{{ username }}" autocomplete="username" autofocus required>

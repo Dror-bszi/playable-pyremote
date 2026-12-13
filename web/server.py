@@ -58,6 +58,9 @@ from web.sessions import init_sessions
 init_sessions(app)
 from web.patient_api import init_patient_api
 init_patient_api(app)
+# Cloud sync with the therapist app (decision 2026-12-13): staff screen /cloud + worker
+from web.cloud import init_cloud
+init_cloud(app)
 
 # Shared state objects (will be injected by main orchestrator)
 gesture_detector: Optional[GestureDetector] = None

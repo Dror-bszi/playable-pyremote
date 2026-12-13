@@ -11,15 +11,25 @@ stored locally first (SQLite) and synced up after the session.
 - POST /api/patient/buttons         {"movements": {movement: button}}
 - POST /api/patient/session/start   {"minutes": 20} (optional)
 - POST /api/patient/session/end     ends the patient's own session
+- POST /api/patient/movement        {"movement": m, "enabled": bool} turn one movement on/off
+                                    (also mid-session; Ido, 2026-12-13)
+- GET  /api/patient/sessions        the patient's own past sessions: reps and time only
+                                    (decision 2026-12-13)
+
+Patients come from the cloud therapist app (core/cloud_sync.py); every change made
+here (buttons, finished sessions) is pushed to the cloud by the sync worker.
 """
 
+import json
 import logging
+from datetime import datetime
 
 from flask import Blueprint, jsonify, request
 
 import web.sessions as sessions
 from core.session_recorder import (DEFAULT_SESSION_MINUTES, read_mapping_thresholds,
                                    write_mappings_config)
+from core import cloud_sync
 from core.session_summary import summarize
 from core.storage import VALID_BUTTONS
 from web import auth
@@ -57,8 +67,14 @@ def me():
     db = auth.get_db()
     st, mine = _own_session(p["id"])
     movements = st["movements"] if mine else db.get_patient_movements(p["id"])
+    on = st["enabled"] if mine else [m for m, e in db.get_movement_enabled(p["id"]).items() if e]
     out = {
+        "enabled": {m: m in on for m in movements},
         "patient_key": p["patient_key"],
+        "full_name": p.get("full_name"),
+        "username": p.get("username"),
+        "display_name": p.get("display_name"),
+        "cloud": _cloud_state(),
         "movements": movements,
         "labels": {m: MOVEMENT_LABELS.get(m, m) for m in movements},
         "buttons": list(VALID_BUTTONS),
@@ -86,12 +102,14 @@ def buttons():
     st, mine = _own_session(p["id"])
     try:
         if mine:
-            new = sessions.get_recorder().set_buttons(movements)
+            rec = sessions.get_recorder()
+            new = rec.set_buttons(movements)
             kw = _mappings_kw()
-            write_mappings_config(new, read_mapping_thresholds(**kw), **kw)
+            write_mappings_config(rec.vision_mapping() or new, read_mapping_thresholds(**kw), **kw)
         new = db.set_patient_buttons(p["id"], movements)
     except (ValueError, RuntimeError) as e:
         return jsonify({"error": str(e)}), 400
+    _trigger()
     return jsonify({"ok": True, "movements": new})
 
 
@@ -109,6 +127,9 @@ def start():
     movements = db.get_patient_movements(p["id"])
     if not movements:
         return jsonify({"error": "your therapist has not chosen your movements yet"}), 400
+    on = db.get_enabled_movements(p["id"])
+    if not on:
+        return jsonify({"error": "Turn on at least one movement to start a session."}), 400
     try:
         minutes = float((request.get_json(silent=True) or {}).get("minutes") or DEFAULT_SESSION_MINUTES)
     except (TypeError, ValueError):
@@ -116,10 +137,11 @@ def start():
     kw = _mappings_kw()
     thresholds = db.get_patient_thresholds(p["id"]) or read_mapping_thresholds(**kw)
     try:
-        row = rec.start(p["id"], None, movements, thresholds, planned_minutes=minutes)
+        row = rec.start(p["id"], None, movements, thresholds, planned_minutes=minutes,
+                        enabled=list(on))
     except (ValueError, RuntimeError) as e:
         return jsonify({"error": str(e)}), 400
-    write_mappings_config(movements, thresholds, **kw)  # vision reloads it within 3 s
+    write_mappings_config(on, thresholds, **kw)  # only movements that are on; reloaded within 3 s
     logger.info(f"Patient {p['patient_key']} started session {row['id']}")
     return jsonify({"ok": True, "session_id": row["id"]})
 
@@ -136,4 +158,76 @@ def end():
     summary = summarize(auth.get_db(), row["id"]) if row else None
     if summary:
         summary["labels"] = {m: MOVEMENT_LABELS.get(m, m) for m in summary["movements"]}
+    _trigger()  # upload the session now
     return jsonify({"ok": True, "session_id": row["id"] if row else None, "summary": summary})
+
+
+@patient_api_bp.route("/api/patient/movement", methods=["POST"])
+def movement_on_off():
+    """The patient turns one of their movements on or off (remembered; also mid-session)."""
+    p, err = _me()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    movement, enabled = data.get("movement"), data.get("enabled")
+    if not isinstance(movement, str) or not isinstance(enabled, bool):
+        return jsonify({"error": "movement and enabled (true/false) required"}), 400
+    db = auth.get_db()
+    try:
+        db.set_movement_enabled(p["id"], movement, enabled)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    st, mine = _own_session(p["id"])
+    if mine:  # change the game input now
+        rec = sessions.get_recorder()
+        on = rec.set_enabled([m for m, e in db.get_movement_enabled(p["id"]).items() if e])
+        kw = _mappings_kw()
+        write_mappings_config(on, read_mapping_thresholds(**kw), **kw)
+    return jsonify({"ok": True, "enabled": db.get_movement_enabled(p["id"])})
+
+
+@patient_api_bp.route("/api/patient/sessions")
+def my_sessions():
+    """The patient's own finished sessions on this Pi, newest first: reps and time only."""
+    p, err = _me()
+    if err:
+        return err
+    db = auth.get_db()
+    sync = cloud_sync.SYNC
+    if sync is not None and sync.client is not None and p.get("source") == "cloud":
+        try:  # sessions a therapist deleted in the cloud disappear here too
+            sync.prune_deleted_sessions(db, p["id"])
+        except cloud_sync.CloudError:
+            pass  # offline: show what this Pi has
+    out = []
+    for s in reversed(db.list_sessions(p["id"])):
+        if not s["ended_at"]:
+            continue
+        reps = db.session_rep_counts(s["id"])
+        settings = json.loads(s["settings_json"] or "{}")
+        moves = settings.get("movements", {})
+        if "used" in settings:  # movements turned off the whole session are not listed
+            moves = {m: b for m, b in moves.items() if m in settings["used"]}
+        total = (datetime.fromisoformat(s["ended_at"]) -
+                 datetime.fromisoformat(s["started_at"])).total_seconds()
+        out.append({
+            "id": s["id"], "started_at": s["started_at"],
+            "active_seconds": round(max(0.0, total - float(s["paused_seconds"] or 0)), 1),
+            "reps": {MOVEMENT_LABELS.get(m, m): int(reps.get(m, 0))
+                     for m in sorted(set(moves) | set(reps))},
+            "total_reps": sum(reps.values()),
+            "uploaded": s["synced_at"] is not None,
+        })
+    return jsonify({"sessions": out})
+
+
+def _trigger():
+    if cloud_sync.SYNC is not None:
+        cloud_sync.SYNC.trigger()
+
+
+def _cloud_state():
+    s = cloud_sync.SYNC.status if cloud_sync.SYNC is not None else None
+    if not s or not s.get("enabled"):
+        return {"enabled": False}
+    return {"enabled": True, "online": s.get("online"), "last_ok_at": s.get("last_ok_at")}

@@ -176,7 +176,7 @@ def api_buttons():
     except (ValueError, RuntimeError) as e:
         return jsonify({"error": str(e)}), 400
     kw = {"path": MAPPINGS_PATH} if MAPPINGS_PATH else {}
-    write_mappings_config(new, read_mapping_thresholds(**kw), **kw)
+    write_mappings_config(rec.vision_mapping() or new, read_mapping_thresholds(**kw), **kw)
     try:
         _db().set_patient_buttons(st["patient_id"], new)
     except ValueError as e:  # the therapist changed the movement list meanwhile

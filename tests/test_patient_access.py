@@ -83,7 +83,7 @@ class PatientAccessTests(unittest.TestCase):
     def test_sign_in_and_wrong_password(self):
         r = self.sign_in(password="WRONGPWD")
         self.assertEqual(r.status_code, 401)
-        self.assertIn(b"Wrong patient number or password", r.data)
+        self.assertIn(b"don&#39;t match", r.data)  # wording changed 2026-12-13
         r = self.sign_in(key=" p01 ", password=self.password.lower())   # case-insensitive
         self.assertEqual(r.status_code, 302)
         self.assertEqual(self.c.get("/").data, b"DASHBOARD")

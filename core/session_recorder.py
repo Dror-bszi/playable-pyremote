@@ -24,7 +24,7 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from core.storage import (DEFAULT_DB_PATH, MOVEMENT_THRESHOLD_KEY, REPO_ROOT, THRESHOLD_KEYS,
                           Database, dumps, new_id, now_iso)
@@ -83,6 +83,7 @@ class SessionRecorder:
         self._last_rep_mono: Optional[float] = None
         self._counts: Dict[str, int] = {}
         self._held: set = set()          # movements pressed and not yet released
+        self._enabled: set = set()       # movements turned on (only these are counted)
         self._stop_watch = threading.Event()
         self.last_ended_session_id: Optional[str] = None
         self._last_ended_mono: Optional[float] = None
@@ -120,8 +121,14 @@ class SessionRecorder:
     def start(self, patient_id: str, therapist_id: Optional[str], movements: Dict[str, str],
               thresholds: Dict[str, float], game: Optional[str] = None,
               goal: Optional[Dict[str, int]] = None,
-              planned_minutes: float = DEFAULT_SESSION_MINUTES) -> Dict[str, Any]:
-        """Start a session. movements = {movement: button}."""
+              planned_minutes: float = DEFAULT_SESSION_MINUTES,
+              enabled: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Start a session. movements = {movement: button} (all the patient's movements).
+
+        `enabled` = the movements the patient has turned on (default: all). Only those are
+        sent to the game; settings_json keeps "enabled" and "used" (turned on at any time
+        during the session) so reports leave out movements that were never used.
+        """
         buttons = [b.upper() for b in movements.values()]
         if not movements:
             raise ValueError("the patient has no movements")
@@ -133,7 +140,11 @@ class SessionRecorder:
             if self._session is not None:
                 raise RuntimeError("a session is already running")
             t = now_iso()
-            settings = {"movements": movements, "thresholds": thresholds}
+            on = [m for m in movements if enabled is None or m in enabled]
+            if not on:
+                raise ValueError("turn on at least one movement")
+            settings = {"movements": movements, "thresholds": thresholds,
+                        "enabled": on, "used": list(on)}
             row = self.db.insert("sessions", {
                 "id": new_id(), "patient_id": patient_id, "therapist_id": therapist_id,
                 "started_at": t, "paused_seconds": 0, "planned_minutes": planned_minutes,
@@ -148,6 +159,7 @@ class SessionRecorder:
             self._last_rep_mono = None
             self._counts = {m: 0 for m in movements}
             self._held = set()
+            self._enabled = set(on)
             self._stop_watch = threading.Event()
             if self._watch_interval:
                 threading.Thread(target=self._watch, args=(self._stop_watch, row["id"]),
@@ -253,6 +265,35 @@ class SessionRecorder:
             logger.info(f"Session {self._session['id']}: patient changed buttons to {new}")
             return new
 
+    def set_enabled(self, enabled: List[str]) -> Dict[str, str]:
+        """The patient turns movements on/off mid-session. Returns {movement: button} of the
+        movements now on (what the game should get)."""
+        with self._lock:
+            if self._session is None:
+                raise RuntimeError("no session is running")
+            settings = json.loads(self._session["settings_json"])
+            on = [m for m in settings["movements"] if m in enabled]
+            if on != settings.get("enabled"):
+                t = now_iso()
+                settings["enabled"] = on
+                settings["used"] = sorted(set(settings.get("used", [])) | set(on))
+                settings.setdefault("enabled_changes", []).append({"time": t, "enabled": on})
+                self._enabled = set(on)
+                self._session["settings_json"] = dumps(settings)
+                self.db.execute("UPDATE sessions SET settings_json = ?, updated_at = ?, synced_at = NULL "
+                                "WHERE id = ?", (self._session["settings_json"], t, self._session["id"]))
+                logger.info(f"Session {self._session['id']}: movements on = {on}")
+            return {m: settings["movements"][m] for m in on}
+
+    def vision_mapping(self) -> Optional[Dict[str, str]]:
+        """{movement: button} the game should get right now (movements turned on), or None."""
+        with self._lock:
+            if self._session is None:
+                return None
+            settings = json.loads(self._session["settings_json"])
+            on = settings.get("enabled", list(settings["movements"]))
+            return {m: b for m, b in settings["movements"].items() if m in on}
+
     def status(self) -> Dict[str, Any]:
         """Live state for the screens (polled about once a second)."""
         self.check_time_up()
@@ -279,6 +320,7 @@ class SessionRecorder:
                 "paused_seconds": round(self._paused_total(), 1),
                 "seconds_since_last_rep": round(self._clock() - idle_from, 1),
                 "movements": settings["movements"],
+                "enabled": settings.get("enabled", list(settings["movements"])),
                 "counts": dict(self._counts),
                 "total": sum(self._counts.values()),
                 "goal": json.loads(s["goal_json"]) if s["goal_json"] else None,
@@ -295,6 +337,8 @@ class SessionRecorder:
                 movement = self._button_to_movement.get(button.upper())
                 if movement is None:
                     return  # button not part of this patient's movements
+                if action == "press" and movement not in self._enabled:
+                    return  # the patient turned this movement off
                 if action == "release":
                     if movement not in self._held:
                         return  # no open press (e.g. already closed by set_buttons)

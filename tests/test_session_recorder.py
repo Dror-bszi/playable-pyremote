@@ -60,8 +60,8 @@ class StorageTests(unittest.TestCase):
             self.db.execute("UPDATE patients SET patient_key = ? WHERE id = ?", (p1["patient_key"], p2["id"]))
         with self.assertRaises(Exception):  # never changes
             self.db.execute("UPDATE patients SET patient_key = 'P77' WHERE id = ?", (p1["id"],))
-        with self.assertRaises(Exception):  # never deleted, so never reused
-            self.db.execute("DELETE FROM patients WHERE id = ?", (p2["id"],))
+        # Since schema 4 (Ido, 2026-12-13) therapists may delete patients in the cloud app,
+        # so the old "never deleted" trigger is gone; hiding still keeps the key taken.
         self.db.hide_patient(p2["id"])
         self.assertIsNone(self.db.get_patient_by_key(p2["patient_key"]))
         self.assertEqual(self.db.create_patient(None)["patient_key"], "P03")  # P02 not reused

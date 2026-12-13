@@ -16,14 +16,15 @@
             </button>
             {% if current_therapist %}
             <p class="user-bar">
-                Signed in as <strong>{{ current_therapist.display_name }}</strong>
-                <a href="{{ url_for('patients.patients_home') }}">Patients</a>
-                {% if current_therapist.is_admin %}<a href="{{ url_for('auth.therapists') }}">Therapists</a>{% endif %}
+                Staff: <strong>{{ current_therapist.display_name }}</strong>
+                <a href="{{ url_for('cloud.cloud_page') }}">Cloud connection</a>
+                {% if current_therapist.is_admin %}<a href="{{ url_for('auth.therapists') }}">Staff accounts</a>{% endif %}
                 <a href="{{ url_for('auth.logout') }}">Sign out</a>
             </p>
             {% elif current_patient %}
             <p class="user-bar">
-                Patient <strong>{{ current_patient.patient_key }}</strong>
+                Hello, <strong>{{ current_patient.display_name }}</strong>
+                <a href="{{ url_for('auth.patient_password') }}">Change password</a>
                 <a href="{{ url_for('auth.logout') }}">Sign out</a>
             </p>
             {% endif %}
@@ -32,10 +33,26 @@
         <div class="dashboard-grid">
 
             {% if current_patient %}
+            <!-- ── Patient: getting ready (decision 2026-12-13) ── -->
+            <section class="panel steps-panel" id="steps-panel">
+                <h2>Getting ready</h2>
+                <ol class="ready-steps">
+                    <li id="step-ps5"><span class="dot"></span><span><b>1. PS5</b> <span class="step-note">Connect to the PS5 below</span></span></li>
+                    <li id="step-camera"><span class="dot"></span><span><b>2. Camera</b> <span class="step-note">Checking…</span></span></li>
+                    <li id="step-controller"><span class="dot"></span><span><b>3. Controller</b> <span class="step-note">optional</span></span></li>
+                    <li id="step-session"><span class="dot"></span><span><b>4. Start your session</b> <span class="step-note">so your movements are counted</span></span></li>
+                </ol>
+                <div id="no-session-banner" class="message warning hidden">
+                    You are playing without a session – your movements are <b>not</b> being counted.
+                    <button id="btn-banner-start" class="btn btn-success btn-sm">&#9654; Start session</button>
+                </div>
+                {% if request.args.get('password_changed') %}<div class="message success">Your new password is saved.</div>{% endif %}
+            </section>
+
             <!-- ── Patient: my movements + session (decision 2026-11-29) ── -->
             <section class="panel my-session-panel" id="my-session-panel">
                 <h2>My movements</h2>
-                <p class="patient-hint">Your therapist chose these movements. Pick the game button for each one — you can change it any time, also during a session.</p>
+                <p class="patient-hint">Your therapist chose these movements. Turn off the ones you don’t want to use today, and pick the game button for each one — you can change both any time, also during a session.</p>
                 <div id="my-movements" class="my-movements">Loading…</div>
                 <div id="my-session-status" class="my-session-status"></div>
                 <div class="my-session-buttons">
@@ -43,6 +60,13 @@
                     <button id="btn-my-end" class="btn btn-danger hidden">&#9632; End session</button>
                 </div>
                 <div id="my-session-message" class="message hidden"></div>
+            </section>
+
+            <!-- ── Patient: my past sessions, reps and time only (decision 2026-12-13) ── -->
+            <section class="panel my-history-panel" id="my-history-panel">
+                <h2>My sessions</h2>
+                <div id="my-history" class="my-history">Loading…</div>
+                <p id="cloud-note" class="patient-hint"></p>
             </section>
             {% endif %}
 

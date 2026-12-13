@@ -42,3 +42,7 @@ latency_logs/
 
 # therapist-ui: local session database (patient data, never commit)
 data/
+supabase/tests/test_device.json
+# Cloud sync settings of this Pi (holds the device password)
+config/cloud.json
+config/cloud.json.tmp

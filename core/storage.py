@@ -27,7 +27,7 @@ from typing import Any, Dict, Iterable, List, Optional
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DB_PATH = os.path.join(REPO_ROOT, "data", "playable.db")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_info (
@@ -118,8 +118,9 @@ CREATE TABLE IF NOT EXISTS events (
     synced_at       TEXT
 );
 
--- Patient keys never change and are never reused: no key updates, no deletes
--- (patients are hidden with active = 0 instead).
+-- Patient keys never change. (Until schema 3 patients could not be deleted either;
+-- since schema 4 a patient deleted in the cloud is deleted here too, see
+-- delete_patient_everything.)
 CREATE TRIGGER IF NOT EXISTS patient_key_never_changes
 BEFORE UPDATE OF patient_key ON patients
 WHEN NEW.patient_key IS NOT OLD.patient_key
@@ -127,11 +128,6 @@ BEGIN
     SELECT RAISE(ABORT, 'patient_key cannot be changed');
 END;
 
-CREATE TRIGGER IF NOT EXISTS patients_never_deleted
-BEFORE DELETE ON patients
-BEGIN
-    SELECT RAISE(ABORT, 'patients cannot be deleted; set active = 0');
-END;
 
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, time);
 CREATE INDEX IF NOT EXISTS idx_sessions_patient ON sessions(patient_id, started_at);
@@ -204,6 +200,7 @@ def check_password(password: str, stored: str) -> bool:
 # the patient on the Pi. No 0/O/1/I/L, case-insensitive, so they are easy to read out.
 PATIENT_PASSWORD_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 PATIENT_PASSWORD_LENGTH = 8
+PATIENT_MIN_PASSWORD = 6   # a password the patient chooses on the Pi
 
 
 def new_patient_password() -> str:
@@ -252,6 +249,24 @@ class Database:
         pcols = {r[1] for r in self._conn.execute("PRAGMA table_info(patients)")}
         if "password_hash" not in pcols:  # added in schema version 3 (patient sign-in)
             self._conn.execute("ALTER TABLE patients ADD COLUMN password_hash TEXT")
+        # schema version 4 (2026-12-13): patients come from the cloud therapist app
+        for col, ddl in (
+            ("full_name", "TEXT"),
+            ("username", "TEXT"),
+            ("must_change_password", "INTEGER NOT NULL DEFAULT 0"),
+            ("password_changed_at", "TEXT"),
+            ("password_pending", "INTEGER NOT NULL DEFAULT 0"),   # new password not uploaded yet
+            ("source", "TEXT NOT NULL DEFAULT 'local'"),           # 'local' (old) or 'cloud'
+        ):
+            if col not in pcols:
+                self._conn.execute(f"ALTER TABLE patients ADD COLUMN {col} {ddl}")
+        self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_patients_username "
+                           "ON patients(username) WHERE username IS NOT NULL")
+        self._conn.execute("DROP TRIGGER IF EXISTS patients_never_deleted")
+        # schema version 4 too: the patient turns single movements on/off (Ido, 2026-12-13)
+        mcols = {r[1] for r in self._conn.execute("PRAGMA table_info(patient_movements)")}
+        if "enabled" not in mcols:
+            self._conn.execute("ALTER TABLE patient_movements ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
 
     def close(self):
         with self._lock:
@@ -341,13 +356,47 @@ class Database:
                      (hash_password(password), now_iso(), patient_id))
         return password
 
-    def authenticate_patient(self, patient_key: str, password: str) -> Optional[Dict[str, Any]]:
-        """Patient sign-in on the Pi: key + password. Hidden patients cannot sign in."""
-        row = self.get_patient_by_key(patient_key)
-        if row and row.get("password_hash") and check_password(_norm_patient_password(password),
-                                                               row["password_hash"]):
+    def authenticate_patient(self, login: str, password: str) -> Optional[Dict[str, Any]]:
+        """Patient sign-in on the Pi. Hidden patients cannot sign in.
+
+        `login` is the username the therapist gave (cloud patients, password is
+        case-sensitive) or, for patients made on the Pi before the cloud app, the
+        patient number (P01...) with the old case-insensitive generated password.
+        """
+        row = self.get_patient_by_username(login) or self.get_patient_by_key(login)
+        if not row or not row.get("password_hash"):
+            return None
+        ok = check_password(password, row["password_hash"])
+        if not ok and row.get("source") != "cloud":
+            ok = check_password(_norm_patient_password(password), row["password_hash"])
+        if ok:
             return {k: v for k, v in row.items() if k != "password_hash"}
         return None
+
+    def get_patient_by_username(self, username: str) -> Optional[Dict[str, Any]]:
+        return self.query_one("SELECT * FROM patients WHERE username = ? AND active = 1",
+                              (username.strip().lower(),))
+
+    def set_own_password(self, patient_id: str, password: str):
+        """The patient chose a new password on the Pi; uploaded by the cloud sync."""
+        if len(password) < PATIENT_MIN_PASSWORD:
+            raise ValueError(f"the password must be at least {PATIENT_MIN_PASSWORD} characters")
+        self.execute("UPDATE patients SET password_hash = ?, must_change_password = 0, "
+                     "password_changed_at = ?, password_pending = 1, updated_at = ? WHERE id = ?",
+                     (hash_password(password), now_iso(), now_iso(), patient_id))
+
+    def delete_patient_everything(self, patient_id: str):
+        """Delete a patient and all their data (they were deleted in the cloud)."""
+        with self._lock:
+            sids = [r["id"] for r in self.query("SELECT id FROM sessions WHERE patient_id = ?",
+                                                (patient_id,))]
+            for sid in sids:
+                self._conn.execute("DELETE FROM events WHERE session_id = ?", (sid,))
+            for table in ("events", "sessions", "patient_movements", "patient_thresholds",
+                          "setup_timings"):
+                self._conn.execute(f"DELETE FROM {table} WHERE patient_id = ?", (patient_id,))
+            self._conn.execute("DELETE FROM patients WHERE id = ?", (patient_id,))
+            self._conn.commit()
 
     def hide_patient(self, patient_id: str):
         """Hide a patient (there is no delete: keys are never reused)."""
@@ -378,12 +427,14 @@ class Database:
             raise ValueError(f"unknown button(s): {sorted(bad)}")
         t = now_iso()
         with self._lock:
+            enabled = self.get_movement_enabled(patient_id)  # the patient's on/off choice survives
             self.execute("UPDATE patient_movements SET active = 0, updated_at = ?, synced_at = NULL "
                          "WHERE patient_id = ? AND active = 1", (t, patient_id))
             for movement, button in movements.items():
                 self.insert("patient_movements", {
                     "id": new_id(), "patient_id": patient_id, "movement": movement,
                     "button": button.upper(), "active": 1, "created_at": t, "updated_at": t,
+                    "enabled": int(enabled.get(movement, True)),
                 })
 
     def set_patient_movement_list(self, patient_id: str, movements: List[str]):
@@ -426,6 +477,25 @@ class Database:
         rows = self.query("SELECT movement, button FROM patient_movements "
                           "WHERE patient_id = ? AND active = 1 ORDER BY created_at", (patient_id,))
         return {r["movement"]: r["button"] for r in rows}
+
+    def get_movement_enabled(self, patient_id: str) -> Dict[str, bool]:
+        """Which of the patient's movements the patient has turned on."""
+        rows = self.query("SELECT movement, enabled FROM patient_movements "
+                          "WHERE patient_id = ? AND active = 1", (patient_id,))
+        return {r["movement"]: bool(r["enabled"]) for r in rows}
+
+    def get_enabled_movements(self, patient_id: str) -> Dict[str, str]:
+        """{movement: button} for the movements the patient turned on."""
+        on = self.get_movement_enabled(patient_id)
+        return {m: b for m, b in self.get_patient_movements(patient_id).items() if on.get(m, True)}
+
+    def set_movement_enabled(self, patient_id: str, movement: str, enabled: bool):
+        """The patient turns one of their movements on or off (kept for next time)."""
+        cur = self.execute("UPDATE patient_movements SET enabled = ? "
+                           "WHERE patient_id = ? AND movement = ? AND active = 1",
+                           (int(bool(enabled)), patient_id, movement))
+        if cur.rowcount == 0:
+            raise ValueError("not one of your movements")
 
     def set_patient_thresholds(self, patient_id: str, thresholds: Dict[str, float],
                                updated_by: Optional[str] = None):

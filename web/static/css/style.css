@@ -436,3 +436,25 @@ header {
 .my-move .saved { color: #2e7d32; font-size: .9rem; min-height: 1.1em; }
 .my-session-status { font-size: 1.2rem; margin: 6px 0 10px; }
 .my-session-buttons .btn { margin-right: 8px; }
+
+/* ── Patient dashboard: getting ready + my sessions (2026-12-13) ── */
+.steps-panel, .my-history-panel { grid-column: 1 / -1; }
+.ready-steps { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 10px; }
+.ready-steps li { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 200px;
+    background: #f7f7fb; border-radius: 10px; padding: 10px 14px; border: 2px solid #e3e3ef; }
+.ready-steps .dot { width: 16px; height: 16px; border-radius: 50%; background: #c7c7d4; flex: none; }
+.ready-steps li.ok { border-color: #2e7d3255; background: #eef8ef; }
+.ready-steps li.ok .dot { background: #2e7d32; }
+.ready-steps li.todo .dot { background: #f0a500; }
+.ready-steps .step-note { display: block; font-size: .85rem; color: #555; }
+.message.warning { background: #fff8e1; color: #7a5200; border-left: 4px solid #f0a500; }
+.message.warning .btn { margin-left: 10px; }
+.my-history table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+.my-history th, .my-history td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; }
+.my-history td.num { font-variant-numeric: tabular-nums; font-weight: 600; }
+.cloud-status { margin: 10px 0 18px; padding: 12px 14px; background: #f7f7fb; border-radius: 8px; }
+/* movement on/off (2026-12-13) */
+.mv-toggle { display: flex; align-items: center; gap: 8px; font-size: .9rem; margin: 6px 0 2px; cursor: pointer; }
+.mv-toggle input { width: 20px; height: 20px; }
+.my-move.off { opacity: .55; border-style: dashed; }
+.my-move.off .count { color: #999; }

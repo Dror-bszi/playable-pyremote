@@ -1,0 +1,45 @@
+{% extends "auth_base.html" %}
+{% block title %}Cloud connection – PlayAble{% endblock %}
+{% block content %}
+<h2>Cloud connection</h2>
+<p class="auth-hint">This Pi gets its patients from the PlayAble therapist app and uploads their sessions.
+Staff only. <a href="{{ url_for('dashboard') }}">Back to the dashboard</a></p>
+
+<div class="cloud-status">
+{% if not status.enabled %}
+    <p><strong>Not connected.</strong> Fill in the details below.</p>
+{% else %}
+    <p>State: <strong>{% if status.online %}online ✓{% elif status.online is none %}starting…{% else %}offline{% endif %}</strong>
+    · last sync: <span class="ts">{{ status.last_ok_at or 'never' }}</span>
+    · patients: {{ status.patients }}</p>
+    {% if status.pending %}<p>Waiting to upload: {{ status.pending.sessions }} session(s),
+       {{ status.pending.passwords }} password(s), {{ status.pending.buttons }} button choice(s)</p>{% endif %}
+    {% if status.last_error %}<div class="message error">Last error: {{ status.last_error }}</div>{% endif %}
+    <button id="btn-sync-now" class="btn btn-secondary" type="button">Sync now</button>
+    <span id="sync-now-result"></span>
+{% endif %}
+</div>
+
+<form method="post" class="auth-form">
+    <label for="url">Cloud address</label>
+    <input type="url" id="url" name="url" value="{{ cfg.url or '' }}" placeholder="https://xxxx.supabase.co" required>
+    <label for="key">Publishable key</label>
+    <input type="text" id="key" name="key" value="{{ cfg.key or '' }}" placeholder="sb_publishable_..." required>
+    <label for="device_email">This Pi's account (email)</label>
+    <input type="text" id="device_email" name="device_email" value="{{ cfg.device_email or '' }}" placeholder="pi-playable-c0e1@devices.playable.local" required>
+    <label for="device_password">This Pi's password {% if cfg.device_email %}<span class="auth-hint">(leave empty to keep)</span>{% endif %}</label>
+    <input type="password" id="device_password" name="device_password" autocomplete="new-password" {% if not cfg.device_email %}required{% endif %}>
+    {% if error %}<div class="message error">{{ error }}</div>{% endif %}
+    {% if message %}<div class="message success">{{ message }}</div>{% endif %}
+    <button type="submit" class="btn btn-primary">Save and connect</button>
+</form>
+<script>
+const b = document.getElementById('btn-sync-now');
+if (b) b.onclick = async () => {
+    b.disabled = true;
+    const r = await fetch('/api/cloud/sync-now', {method: 'POST'});
+    document.getElementById('sync-now-result').textContent = r.ok ? 'Done ✓' : 'Failed – see the error above after reload';
+    setTimeout(() => location.reload(), 800);
+};
+</script>
+{% endblock %}

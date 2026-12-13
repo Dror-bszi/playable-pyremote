@@ -458,3 +458,11 @@ header {
 .mv-toggle input { width: 20px; height: 20px; }
 .my-move.off { opacity: .55; border-style: dashed; }
 .my-move.off .count { color: #999; }
+/* after-session questions (2026-12-13) */
+.feedback-card { margin-top: 16px; padding: 16px 18px; border-radius: 12px; background: #f5f6ff; border: 2px solid #667eea55; }
+.feedback-card h3 { margin: 0 0 6px; font-size: 1.1rem; }
+.fb-q { font-weight: 700; margin: 14px 0 6px; font-size: 1.05rem; }
+.fb-scale { display: grid; grid-template-columns: repeat(11, 1fr); gap: 6px; }
+.fb-scale button { min-height: 48px; font-size: 1.15rem; font-weight: 700; border: 2px solid #c9ccef; border-radius: 10px; background: #fff; cursor: pointer; }
+.fb-scale button.on { background: #667eea; color: #fff; border-color: #667eea; }
+.fb-anchors { display: flex; justify-content: space-between; font-size: .8rem; color: #555; margin-top: 4px; }

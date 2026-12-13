@@ -267,6 +267,11 @@ class Database:
         mcols = {r[1] for r in self._conn.execute("PRAGMA table_info(patient_movements)")}
         if "enabled" not in mcols:
             self._conn.execute("ALTER TABLE patient_movements ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+        # and: how hard it was / pain, asked at the end of the session (0-10, may stay empty)
+        scols = {r[1] for r in self._conn.execute("PRAGMA table_info(sessions)")}
+        for col in ("effort", "pain"):
+            if col not in scols:
+                self._conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} INTEGER")
 
     def close(self):
         with self._lock:
@@ -539,6 +544,14 @@ class Database:
         return self.query_one("SELECT * FROM sessions WHERE patient_id = ? AND started_at < ? "
                               "AND ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 1",
                               (patient_id, before_started_at))
+
+    def set_session_feedback(self, session_id: str, effort: Optional[int], pain: Optional[int]):
+        """The patient's answers after a session: effort (Borg CR10) and pain (0-10)."""
+        for v in (effort, pain):
+            if v is not None and not (isinstance(v, int) and 0 <= v <= 10):
+                raise ValueError("answers must be whole numbers from 0 to 10")
+        self.execute("UPDATE sessions SET effort = ?, pain = ?, updated_at = ?, synced_at = NULL "
+                     "WHERE id = ? AND ended_at IS NOT NULL", (effort, pain, now_iso(), session_id))
 
     def close_open_sessions(self, reason: str = "crash") -> int:
         """Close sessions left open (e.g. the service restarted mid-session)."""

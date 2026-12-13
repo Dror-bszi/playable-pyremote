@@ -13,6 +13,8 @@ stored locally first (SQLite) and synced up after the session.
 - POST /api/patient/session/end     ends the patient's own session
 - POST /api/patient/movement        {"movement": m, "enabled": bool} turn one movement on/off
                                     (also mid-session; Ido, 2026-12-13)
+- POST /api/patient/session/feedback {"session_id", "effort": 0-10|null, "pain": 0-10|null}
+                                    answers after the session (Ido, 2026-12-13)
 - GET  /api/patient/sessions        the patient's own past sessions: reps and time only
                                     (decision 2026-12-13)
 
@@ -22,7 +24,7 @@ here (buttons, finished sessions) is pushed to the cloud by the sync worker.
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request
 
@@ -79,6 +81,7 @@ def me():
         "labels": {m: MOVEMENT_LABELS.get(m, m) for m in movements},
         "buttons": list(VALID_BUTTONS),
         "session": st if mine else {"active": False},
+        "feedback_due": None if mine else _feedback_due(db, p["id"]),
         "other_session_running": st["active"] and not mine,
     }
     return jsonify(out)
@@ -160,6 +163,42 @@ def end():
         summary["labels"] = {m: MOVEMENT_LABELS.get(m, m) for m in summary["movements"]}
     _trigger()  # upload the session now
     return jsonify({"ok": True, "session_id": row["id"] if row else None, "summary": summary})
+
+
+FEEDBACK_WINDOW_S = 30 * 60   # ask about a session that ended in the last 30 minutes
+
+
+def _feedback_due(db, patient_id):
+    """The patient's last session, if it ended recently and has no answers yet."""
+    s = db.query_one("SELECT id, ended_at, effort, pain FROM sessions WHERE patient_id = ? "
+                     "AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1", (patient_id,))
+    if not s or s["effort"] is not None or s["pain"] is not None:
+        return None
+    age = (datetime.now(timezone.utc) - datetime.fromisoformat(s["ended_at"])).total_seconds()
+    return {"session_id": s["id"], "ended_at": s["ended_at"]} if age <= FEEDBACK_WINDOW_S else None
+
+
+@patient_api_bp.route("/api/patient/session/feedback", methods=["POST"])
+def feedback():
+    """How hard was it (effort, Borg CR10) and did it hurt (pain), both 0-10 or empty."""
+    p, err = _me()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    db = auth.get_db()
+    s = db.query_one("SELECT id FROM sessions WHERE id = ? AND patient_id = ? AND ended_at IS NOT NULL",
+                     (str(data.get("session_id")), p["id"]))
+    if not s:
+        return jsonify({"error": "not one of your finished sessions"}), 404
+    vals = []
+    for k in ("effort", "pain"):
+        v = data.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 10):
+            return jsonify({"error": f"{k} must be a whole number from 0 to 10"}), 400
+        vals.append(v)
+    db.set_session_feedback(s["id"], *vals)
+    _trigger()  # upload the answers
+    return jsonify({"ok": True})
 
 
 @patient_api_bp.route("/api/patient/movement", methods=["POST"])

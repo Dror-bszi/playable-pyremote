@@ -71,6 +71,8 @@ class VisionSensor:
         self._debounced_pressed: Set[str] = set()
         # Frame id where the current press/release debounce run started (latency log)
         self._onset_frame: Dict[str, int] = {}    # buttons in confirmed-pressed state
+        # Peak range of motion while a button's movement is seen (saved with the release)
+        self._peak: Dict[str, float] = {}
 
         # Performance monitoring
         self.frame_count = 0
@@ -310,7 +312,8 @@ class VisionSensor:
         self._absent_since.clear()
         self._pressed_at.clear()
 
-    def process_gesture_events(self, detected_events: list, t_ns: Optional[int] = None):
+    def process_gesture_events(self, detected_events: list, t_ns: Optional[int] = None,
+                               rom: Optional[Dict[str, float]] = None):
         """
         Debounce per button, then emit press/release on confirmed state changes.
 
@@ -322,6 +325,8 @@ class VisionSensor:
             detected_events: (button_name, 'press'|'release') per mapped gesture for
                              this frame; 'press' = detected in this frame.
             t_ns: capture time of this frame (monotonic ns). Defaults to now.
+            rom: range-of-motion value per button in this frame (core.gestures.compute_rom);
+                 the peak during a repetition is saved with its release.
         """
         if t_ns is None:
             t_ns = now_ns()
@@ -335,6 +340,12 @@ class VisionSensor:
                 self._absent_since.pop(button_name, None)
                 n = self._press_frames.get(button_name, 0) + 1
                 self._press_frames[button_name] = n
+                if rom and button_name in rom:
+                    v = rom[button_name]
+                    if n == 1 and not pressed:
+                        self._peak[button_name] = v   # a new repetition starts
+                    else:
+                        self._peak[button_name] = max(self._peak.get(button_name, v), v)
                 if n == 1:
                     self._press_since[button_name] = t_ns
                     if not pressed:
@@ -363,13 +374,15 @@ class VisionSensor:
 
     def _emit(self, button_name: str, action: str):
         """Write a confirmed press/release to the pipe and the latency log."""
+        value = None
         if action == 'press':
             self._debounced_pressed.add(button_name)
         else:
             self._debounced_pressed.discard(button_name)
+            value = self._peak.pop(button_name, None)  # peak ROM of this repetition
         t_write = now_ns()  # before the write: the reader can log first
         if self.write_button_event_with_retry(button_name, action):
-            SESSION_RECORDER.on_event(button_name, action)  # therapist-ui: session data
+            SESSION_RECORDER.on_event(button_name, action, value)  # therapist-ui: session data
         LATENCY_LOG.event('vision_write', button_name, action,
                           self._onset_frame.get(button_name, ''),
                           self._current_frame_id(), t_ns=t_write)
@@ -527,8 +540,13 @@ class VisionSensor:
                 if self.camera_available and self.gesture_detector:
                     detected_events = self.gesture_detector.detect_gestures(mappings)
                     timing = self.gesture_detector.last_timing
+                    rom: Dict[str, float] = {}
+                    for gesture, value in getattr(self.gesture_detector, 'rom', {}).items():
+                        button = mappings.get(gesture)
+                        if button:
+                            rom[button] = max(rom.get(button, value), value)
                     self.process_gesture_events(
-                        detected_events, timing['t_cap_ns'] if timing else None)
+                        detected_events, timing['t_cap_ns'] if timing else None, rom)
                     if LATENCY_LOG.enabled and timing is not None:
                         LATENCY_LOG.frame([
                             timing['frame_id'], timing['sensor_ts_ns'],

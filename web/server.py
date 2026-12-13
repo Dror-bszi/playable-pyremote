@@ -54,8 +54,9 @@ from web.auth import init_auth
 init_auth(app)
 from web.patients import init_patients
 init_patients(app)
-from web.sessions import init_sessions
+from web.sessions import init_sessions, clear_vision_mappings
 init_sessions(app)
+clear_vision_mappings()  # no session runs right after start-up: no movement input to the PS5
 from web.patient_api import init_patient_api
 init_patient_api(app)
 # Cloud sync with the therapist app (decision 2026-12-13): staff screen /cloud + worker

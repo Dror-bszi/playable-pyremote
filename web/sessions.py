@@ -39,6 +39,22 @@ MAPPINGS_PATH = None
 
 def init_sessions(app):
     app.register_blueprint(sessions_bp)
+    rec = get_recorder()
+    if clear_vision_mappings not in rec.on_end:
+        rec.on_end.append(clear_vision_mappings)
+
+
+def clear_vision_mappings(_session_id=None):
+    """No session = no movement input to the PS5 (Ido, 2026-12-13).
+
+    Empties the movement -> button mapping in config/mappings.json (thresholds stay).
+    The vision sensor reloads it within ~3 s, releases any held button and stops
+    sending movements; the DualSense keeps working. The next session writes the
+    patient's movements again. Called after every session end and at start-up.
+    """
+    kw = {"path": MAPPINGS_PATH} if MAPPINGS_PATH else {}
+    write_mappings_config({}, read_mapping_thresholds(**kw), **kw)
+    logger.info("Movement input off (no session running)")
 
 
 def _db():

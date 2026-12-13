@@ -86,6 +86,9 @@ class SessionRecorder:
         self._enabled: set = set()       # movements turned on (only these are counted)
         self._stop_watch = threading.Event()
         self.last_ended_session_id: Optional[str] = None
+        # Called with the session id after every session end (patient, therapist, time up).
+        # web/sessions.py uses it to stop movement input to the PS5 outside a session.
+        self.on_end: List[Callable[[str], None]] = []
         self._last_ended_mono: Optional[float] = None
 
     # -- storage (opened on first use, so nothing is created unless used)
@@ -222,6 +225,11 @@ class SessionRecorder:
             self.last_ended_session_id = sid
             self._last_ended_mono = self._clock()
             logger.info(f"Session ended: {sid} ({reason})")
+            for hook in list(self.on_end):
+                try:
+                    hook(sid)
+                except Exception as e:  # a hook must never stop the session from ending
+                    logger.error(f"Session end hook failed: {e}")
             return self.db.get_session(sid)
 
     def set_buttons(self, movements: Dict[str, str]) -> Dict[str, str]:

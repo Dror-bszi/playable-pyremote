@@ -8,7 +8,12 @@ Per movement:
 - short reps    held < SHORT_REP_S (quick, possibly accidental)
 - steady reps   reps that are not short (reps with an unknown hold count as steady)
 - reps/minute   over active (not paused) time
-Whole session: per-minute reps, comparison with the previous session, goal.
+- ROM           range of motion per repetition (peak, saved with the release event's
+                value; unit in core.gestures.ROM_UNITS): median and max (2026-12-13)
+- reps/active minute  reps over the moving time (see moving_seconds)
+Whole session: per-minute reps, comparison with the previous session, goal,
+moving time (time between reps, a gap longer than IDLE_GAP_S counts as a break,
+e.g. menus or loading in the game), effort and pain the patient reported (0-10).
 """
 
 import json
@@ -19,6 +24,17 @@ from typing import Any, Dict, List, Optional
 from core.storage import Database
 
 SHORT_REP_S = 0.25
+IDLE_GAP_S = 30.0
+ROM_UNITS = {  # same as core.gestures.ROM_UNITS (not imported: that module needs mediapipe)
+    "left_elbow_raise": "deg", "right_elbow_raise": "deg", "mouth_open": "% face",
+    "left_shoulder_shrug": "% shoulders", "right_shoulder_shrug": "% shoulders",
+}
+
+
+def moving_seconds(press_times: List[datetime]) -> float:
+    """Time between consecutive reps (any movement); gaps over IDLE_GAP_S count as breaks."""
+    ts = sorted(press_times)
+    return sum(min((b - a).total_seconds(), IDLE_GAP_S) for a, b in zip(ts, ts[1:]))
 
 
 def _t(iso: str) -> datetime:
@@ -59,6 +75,7 @@ def summarize(db: Database, session_id: str) -> Optional[Dict[str, Any]]:
     active = max(0.0, wall - (s["paused_seconds"] or 0))
 
     holds = _hold_times(events)
+    moving = moving_seconds([_t(e["time"]) for e in events if e["event"] == "press"])
     per_movement = {}
     for m in movements:
         reps = sum(1 for e in events if e["movement"] == m and e["event"] == "press")
@@ -73,6 +90,10 @@ def summarize(db: Database, session_id: str) -> Optional[Dict[str, Any]]:
             "avg_hold_s": round(statistics.mean(known), 2) if known else None,
             "median_hold_s": round(statistics.median(known), 2) if known else None,
             "reps_per_min": round(reps / (active / 60), 1) if active >= 1 else None,
+            "reps_per_active_min": round(reps / (moving / 60), 1) if moving >= 30 else None,
+            "rom_unit": ROM_UNITS.get(m),
+            "rom_median": _rom(events, m, statistics.median),
+            "rom_max": _rom(events, m, max),
             "goal": goal.get(m),
             "goal_reached": (reps >= goal[m]) if goal.get(m) else None,
         }
@@ -110,6 +131,9 @@ def summarize(db: Database, session_id: str) -> Optional[Dict[str, Any]]:
         "end_reason": s["end_reason"],
         "planned_minutes": s["planned_minutes"],
         "active_seconds": round(active),
+        "moving_seconds": round(moving),
+        "effort": s.get("effort"),
+        "pain": s.get("pain"),
         "paused_seconds": round(s["paused_seconds"] or 0),
         "total_reps": total,
         "movements": per_movement,
@@ -118,3 +142,10 @@ def summarize(db: Database, session_id: str) -> Optional[Dict[str, Any]]:
         "notes": s["notes"],
         "short_rep_seconds": SHORT_REP_S,
     }
+
+
+def _rom(events: List[Dict[str, Any]], movement: str, fn) -> Optional[float]:
+    """fn (median / max) of the peak ROM saved with each release of the movement."""
+    vals = [e["value"] for e in events
+            if e["movement"] == movement and e["event"] == "release" and e["value"] is not None]
+    return round(fn(vals), 1) if vals else None

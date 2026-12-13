@@ -94,3 +94,12 @@ table.data th.num { text-align: right; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1c1d24; color: #fff;
     padding: 10px 16px; border-radius: 10px; font-size: .93rem; opacity: 0; transition: opacity .2s; pointer-events: none; }
 .toast.on { opacity: 1; }
+:root { --series-7: #6a4ce2; --series-8: #ec4647; }  /* effort / pain: adjacent slots 7-8 (validated pair) */
+.chart-block { margin: 6px 0 18px; }
+.chart-title { margin: 0 0 6px; font-weight: 600; font-size: .92rem; }
+.subhead { font-size: .95rem; margin: 18px 0 8px; }
+.multiples { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 18px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.tile-v { font-size: 1.7rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.tile-l { color: var(--muted); font-size: .85rem; margin-top: 2px; }

@@ -242,7 +242,7 @@ async function viewPatient(id) {
         sb.from('patients').select('*').eq('id', id).maybeSingle(),
         sb.from('patient_movements').select('movement').eq('patient_id', id),
         sb.from('patient_buttons').select('movement,button,updated_at').eq('patient_id', id),
-        sb.from('sessions').select('id,started_at,ended_at,active_seconds,planned_minutes,end_reason,session_counts(movement,button,reps)')
+        sb.from('sessions').select('id,started_at,ended_at,active_seconds,moving_seconds,planned_minutes,end_reason,effort,pain,session_counts(movement,button,reps,hold_median_s,rom_median,rom_max,rom_unit)')
             .eq('patient_id', id).order('started_at'),
         sb.rpc('patient_team', { p_patient: id }),
     ]);
@@ -257,7 +257,8 @@ async function viewPatient(id) {
     app.innerHTML = `<p><a href="#/patients">← My patients</a></p>
     <div class="row spread"><h1>${esc(p.full_name)}${owner ? '' : '<span class="tag shared">shared with me</span>'}</h1></div>
 
-    <div class="card"><h2>Sessions</h2><div id="chart"></div><div id="stable"></div></div>
+    <div class="card"><h2>Progress</h2><div id="trends"></div></div>
+    <div class="card"><h2>Sessions</h2><div id="stable"></div></div>
 
     <div class="grid2">
         <form class="card" id="f-details"><h2>Details</h2>
@@ -369,28 +370,62 @@ async function viewPatient(id) {
     };
 }
 
-// ------------------------------------------------------------ sessions: chart + table
+// ------------------------------------------------------------ sessions: trends + table
+const UNIT = { deg: '°', '% face': '% of face height', '% shoulders': '% of shoulder width' };
+const romText = (v, unit) => v == null ? '–' : (unit === 'deg' ? `${Math.round(v)}°` : `${Number(v).toFixed(1)}%`);
+const count = (s, m) => s.session_counts.find(c => c.movement === m) || null;
+const perActiveMin = (reps, moving) => moving >= 30 ? (reps / (moving / 60)).toFixed(1) : '–';
+
 function drawSessions(sessions, currentMoves, owner, reload) {
     if (!sessions.length) {
-        $('#chart').innerHTML = '<p class="muted">No sessions yet. They appear here after the patient ends a session on the device.</p>';
+        $('#trends').innerHTML = '<p class="muted">No sessions yet. They appear here after the patient ends a session on the device.</p>';
+        $('#stable').innerHTML = '';
         return;
     }
     const moves = [...new Set([...currentMoves, ...sessions.flatMap(s => s.session_counts.map(c => c.movement))])];
-    // null = the movement was not part of that session (shown as a gap / "–", not as 0)
-    const reps = (s, m) => { const c = s.session_counts.find(c => c.movement === m); return c ? c.reps : null; };
-    const practised = moves.filter(m => sessions.some(s => reps(s, m) !== null));
-    const plotted = practised.slice(0, 3);  // validated palette: three series all-pairs (dataviz skill)
-    $('#chart').innerHTML = repsChart(sessions, plotted, reps);
-    attachChartHover(sessions, plotted, reps);
-    const rows = [...sessions].reverse().map(s => `<tr>
-        <td><a href="#/session/${s.id}">${fmtDate(s.started_at)}</a></td>
+    const practised = moves.filter(m => sessions.some(s => count(s, m)));
+    // color follows the movement (same color in every chart on the page); validated palette: 3 series
+    const color = Object.fromEntries(practised.slice(0, 3).map((m, k) => [m, SERIES[k]]));
+    const shown = practised.slice(0, 3);
+    const series = (get) => shown.map(m => ({ name: label(m), color: color[m], get: s => { const c = count(s, m); return c ? get(c, s) : null; } }));
+
+    let html = '';
+    html += lineChart('reps', 'Repetitions per session', sessions, series(c => c.reps), { fmt: v => `${v}` });
+    html += lineChart('hold', 'Hold time per repetition (median, seconds)', sessions,
+        series(c => c.hold_median_s), { fmt: v => `${Number(v).toFixed(2)} s` });
+    const romMoves = shown.filter(m => sessions.some(s => (count(s, m) || {}).rom_median != null));
+    if (romMoves.length) {
+        html += '<h3 class="subhead">Range of motion (median of each session; tooltip shows the best repetition)</h3><div class="multiples">';
+        for (const m of romMoves) {
+            const unit = sessions.map(s => (count(s, m) || {}).rom_unit).find(Boolean);
+            html += lineChart('rom-' + m, `${label(m)} · ${UNIT[unit] || unit || ''}`, sessions,
+                [{ name: label(m), color: color[m], get: s => (count(s, m) || {}).rom_median ?? null,
+                   extra: s => { const c = count(s, m); return c && c.rom_max != null ? `best ${romText(c.rom_max, unit)}` : ''; } }],
+                { fmt: v => romText(v, unit), small: true });
+        }
+        html += '</div><p class="muted small">Measured from the camera image (2-D), so it is an estimate – compare with a goniometer before relying on it.</p>';
+    }
+    if (sessions.some(s => s.effort != null || s.pain != null)) {
+        html += lineChart('fb', 'How hard was it / pain (patient’s answers, 0–10)', sessions, [
+            { name: 'How hard (effort)', color: 'var(--series-7)', get: s => s.effort },
+            { name: 'Pain', color: 'var(--series-8)', get: s => s.pain }], { fmt: v => `${v}`, max: 10 });
+    }
+    if (practised.length > 3) html += '<p class="muted small">The charts show three movements; the table shows all.</p>';
+    $('#trends').innerHTML = html;
+    attachHovers();
+
+    const rows = [...sessions].reverse().map(s => {
+        const total = s.session_counts.reduce((a, c) => a + c.reps, 0);
+        return `<tr><td><a href="#/session/${s.id}">${fmtDate(s.started_at)}</a></td>
         <td class="num">${fmtDur(s.active_seconds)}</td>
-        ${moves.map(m => `<td class="num">${reps(s, m) ?? '–'}</td>`).join('')}
-        <td class="num">${s.session_counts.reduce((a, c) => a + c.reps, 0)}</td>
-        <td class="num">${owner ? `<button class="btn link small" data-del="${s.id}">Delete</button>` : ''}</td></tr>`).join('');
-    $('#stable').innerHTML = `<table class="data" style="margin-top:14px"><thead><tr><th>Session</th><th class="num">Time</th>
-        ${moves.map(m => `<th class="num">${label(m)}</th>`).join('')}<th class="num">Total</th><th></th></tr></thead>
-        <tbody>${rows}</tbody></table>${practised.length > 3 ? '<p class="muted small">The chart shows the first three movements; the table shows all.</p>' : ''}`;
+        ${moves.map(m => { const c = count(s, m); return `<td class="num">${c ? c.reps : '–'}</td>`; }).join('')}
+        <td class="num">${total}</td>
+        <td class="num">${s.effort ?? '–'}</td><td class="num">${s.pain ?? '–'}</td>
+        <td class="num">${owner ? `<button class="btn link small" data-del="${s.id}">Delete</button>` : ''}</td></tr>`;
+    }).join('');
+    $('#stable').innerHTML = `<table class="data"><thead><tr><th>Session</th><th class="num">Time</th>
+        ${moves.map(m => `<th class="num">${label(m)}</th>`).join('')}<th class="num">Total reps</th>
+        <th class="num">Effort</th><th class="num">Pain</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
     app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => confirmDeleteSession(b, b.dataset.del, reload));
 }
 
@@ -406,88 +441,109 @@ function confirmDeleteSession(btn, sid, after) {
     };
 }
 
-// Reps per session, one line per movement (2px lines, 8px markers, recessive grid,
-// legend + direct end labels, hover tooltip; the table below is the table view).
-function repsChart(sessions, moves, reps) {
-    const W = 720, H = 240, L = 36, R = 130, T = 12, B = 28;
-    const max = Math.max(1, ...sessions.flatMap(s => moves.map(m => reps(s, m) ?? 0)));
-    const step = niceStep(max), top = Math.ceil(max / step) * step;
+// One measure over sessions, one line per series. 2px lines, 8px markers, recessive grid,
+// one y-axis, legend for 2+ series + end labels, crosshair tooltip. null = not measured (gap).
+const charts = {};
+function lineChart(id, title, sessions, series, opts = {}) {
+    const W = 720, H = opts.small ? 170 : 220, L = 40, R = opts.small ? 70 : 140, T = 10, B = 26;
+    const vals = sessions.flatMap(s => series.map(se => se.get(s))).filter(v => v != null).map(Number);
+    if (!vals.length) return '';
     const n = sessions.length;
+    const lo = opts.max === 10 ? 0 : Math.min(0, ...vals);
+    const top0 = opts.max ?? Math.max(...vals);
+    const step = niceStep(Math.max(top0 - lo, 1e-9)), top = Math.max(step, Math.ceil(top0 / step) * step);
     const x = i => L + (n === 1 ? (W - L - R) / 2 : i * (W - L - R) / (n - 1));
-    const y = v => T + (H - T - B) * (1 - v / top);
+    const y = v => T + (H - T - B) * (1 - (v - lo) / (top - lo));
     let g = '';
-    for (let v = 0; v <= top; v += step)
-        g += `<line class="gridline" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis-label" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
-    const every = Math.max(1, Math.ceil(n / 8));
+    for (let v = lo; v <= top + 1e-9; v += step)
+        g += `<line class="gridline" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis-label" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${+v.toFixed(2)}</text>`;
     const oneDay = new Set(sessions.map(s => fmtDay(s.started_at))).size === 1;
-    const tick = iso => oneDay ? new Date(iso).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : fmtDay(iso);
+    const tick = iso => oneDay ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : fmtDay(iso);
+    const every = Math.max(1, Math.ceil(n / 8));
     sessions.forEach((s, i) => { if (i % every === 0 || i === n - 1)
-        g += `<text class="axis-label" x="${x(i)}" y="${H - 8}" text-anchor="middle">${tick(s.started_at)}</text>`; });
+        g += `<text class="axis-label" x="${x(i)}" y="${H - 6}" text-anchor="middle">${tick(s.started_at)}</text>`; });
     const ends = [];
-    moves.forEach((m, k) => {
-        const pts = sessions.map((s, i) => reps(s, m) === null ? null : [x(i), y(reps(s, m))]);
-        // one polyline per run of sessions that include the movement (gaps stay gaps)
+    series.forEach(se => {
+        const pts = sessions.map((s, i) => { const v = se.get(s); return v == null ? null : [x(i), y(Number(v))]; });
         let run = [];
-        const flush = () => { if (run.length > 1) g += `<polyline fill="none" stroke="${SERIES[k]}" stroke-width="2" stroke-linejoin="round" points="${run.map(p => p.join(',')).join(' ')}"/>`; run = []; };
-        pts.forEach(p => { if (p) run.push(p); else flush(); });
-        flush();
-        pts.forEach(p => { if (p) g += `<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="${SERIES[k]}" stroke="#fff" stroke-width="2"/>`; });
+        const flush = () => { if (run.length > 1) g += `<polyline fill="none" stroke="${se.color}" stroke-width="2" stroke-linejoin="round" points="${run.map(p => p.join(',')).join(' ')}"/>`; run = []; };
+        pts.forEach(p => { if (p) run.push(p); else flush(); }); flush();
+        pts.forEach(p => { if (p) g += `<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="${se.color}" stroke="#fff" stroke-width="2"/>`; });
         const last = [...pts].reverse().find(Boolean);
-        if (last) ends.push({ m, x: last[0], y: last[1] });
+        if (last && series.length > 1) ends.push({ name: se.name, y: last[1] });
     });
-    ends.sort((a, b) => a.y - b.y);  // keep end labels apart
+    ends.sort((a, b) => a.y - b.y);
     for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 14) ends[i].y = ends[i - 1].y + 14;
-    ends.forEach(e => { g += `<text class="end-label" x="${x(n - 1) + 10}" y="${e.y + 4}">${esc(label(e.m))}</text>`; });
-    g += `<rect id="hover-zone" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/>
-          <line id="crosshair" class="hidden" y1="${T}" y2="${H - B}" stroke="#9a9db0" stroke-width="1"/>`;
-    const legend = moves.length > 1 ? `<div class="legend">${moves.map((m, k) => `<span><i style="background:${SERIES[k]}"></i>${esc(label(m))}</span>`).join('')}</div>` : '';
-    return `<p class="muted small" style="margin:0 0 6px">Repetitions per session</p>${legend}
-        <div class="viz-root" id="viz"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Repetitions per session for each movement">${g}</svg>
-        <div class="tip hidden" id="tip"></div></div>`;
+    ends.forEach(e => { g += `<text class="end-label" x="${x(n - 1) + 10}" y="${e.y + 4}">${esc(e.name)}</text>`; });
+    g += `<rect class="hz" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/>
+          <line class="xh hidden" y1="${T}" y2="${H - B}" stroke="#9a9db0" stroke-width="1"/>`;
+    charts[id] = { sessions, series, fmt: opts.fmt || (v => v), W, L, R, n };
+    const legend = series.length > 1 ? `<div class="legend">${series.map(se => `<span><i style="background:${se.color}"></i>${esc(se.name)}</span>`).join('')}</div>` : '';
+    return `<div class="chart-block${opts.small ? ' small' : ''}"><p class="chart-title">${esc(title)}</p>${legend}
+        <div class="viz-root" data-chart="${id}"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${g}</svg>
+        <div class="tip hidden"></div></div></div>`;
 }
 
-function niceStep(max) {
-    const raw = max / 4, p = Math.pow(10, Math.floor(Math.log10(raw)));
+function niceStep(span) {
+    const raw = span / 4, p = Math.pow(10, Math.floor(Math.log10(raw)));
     return [1, 2, 5, 10].map(k => k * p).find(s => s >= raw) || p * 10;
 }
 
-function attachChartHover(sessions, moves, reps) {
-    const svg = app.querySelector('#viz svg'), zone = svg.querySelector('#hover-zone');
-    const tip = app.querySelector('#tip'), cross = svg.querySelector('#crosshair');
-    const W = 720, L = 36, R = 130, n = sessions.length;
-    const x = i => L + (n === 1 ? (W - L - R) / 2 : i * (W - L - R) / (n - 1));
-    zone.addEventListener('mousemove', ev => {
-        const box = svg.getBoundingClientRect(), sx = (ev.clientX - box.left) * W / box.width;
-        let i = n === 1 ? 0 : Math.round((sx - L) / ((W - L - R) / (n - 1)));
-        i = Math.max(0, Math.min(n - 1, i));
-        const s = sessions[i];
-        cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.classList.remove('hidden');
-        tip.innerHTML = `${fmtDate(s.started_at)}<br>${moves.map(m => `${esc(label(m))}: <b>${reps(s, m) ?? '–'}</b>`).join('<br>')}`;
-        tip.style.left = `${x(i) * box.width / W}px`; tip.style.top = `${ev.clientY - box.top}px`;
-        tip.classList.remove('hidden');
+function attachHovers() {
+    app.querySelectorAll('.viz-root[data-chart]').forEach(root => {
+        const c = charts[root.dataset.chart]; if (!c) return;
+        const svg = root.querySelector('svg'), zone = svg.querySelector('.hz'), tip = root.querySelector('.tip'), xh = svg.querySelector('.xh');
+        const x = i => c.L + (c.n === 1 ? (c.W - c.L - c.R) / 2 : i * (c.W - c.L - c.R) / (c.n - 1));
+        zone.addEventListener('mousemove', ev => {
+            const box = svg.getBoundingClientRect(), sx = (ev.clientX - box.left) * c.W / box.width;
+            let i = c.n === 1 ? 0 : Math.round((sx - c.L) / ((c.W - c.L - c.R) / (c.n - 1)));
+            i = Math.max(0, Math.min(c.n - 1, i));
+            const s = c.sessions[i];
+            xh.setAttribute('x1', x(i)); xh.setAttribute('x2', x(i)); xh.classList.remove('hidden');
+            tip.innerHTML = `${fmtDate(s.started_at)}<br>${c.series.map(se => {
+                const v = se.get(s); const ex = se.extra ? se.extra(s) : '';
+                return `${esc(se.name)}: <b>${v == null ? '–' : esc(c.fmt(v))}</b>${ex ? ` (${esc(ex)})` : ''}`; }).join('<br>')}`;
+            tip.style.left = `${x(i) * box.width / c.W}px`; tip.style.top = `${ev.clientY - box.top}px`;
+            tip.classList.remove('hidden');
+        });
+        zone.addEventListener('mouseleave', () => { tip.classList.add('hidden'); xh.classList.add('hidden'); });
     });
-    zone.addEventListener('mouseleave', () => { tip.classList.add('hidden'); cross.classList.add('hidden'); });
-    zone.addEventListener('click', () => { /* tap on touch screens shows the tip via mousemove */ });
 }
 
-// ------------------------------------------------------------ one session
+// ------------------------------------------------------------ one session (summary)
 async function viewSession(sid) {
     const { data: s, error } = await sb.from('sessions')
-        .select('*, session_counts(movement,button,reps), patients(id,full_name,owner_id)').eq('id', sid).maybeSingle();
+        .select('*, session_counts(movement,button,reps,hold_median_s,rom_median,rom_max,rom_unit), patients(id,full_name,owner_id)')
+        .eq('id', sid).maybeSingle();
     if (error) throw error;
     if (!s) { app.innerHTML = '<div class="card">Session not found. <a href="#/patients">My patients</a></div>'; return; }
     const owner = s.patients.owner_id === me.id;
     const total = s.session_counts.reduce((a, c) => a + c.reps, 0);
+    const moving = Number(s.moving_seconds);
+    const answer = v => v == null ? '<span class="muted">not answered</span>' : `<b>${v}</b> / 10`;
     app.innerHTML = `<p><a href="#/patient/${s.patients.id}">← ${esc(s.patients.full_name)}</a></p>
     <h1>Session · ${fmtDate(s.started_at)}</h1>
+    <div class="tiles">
+        <div class="tile"><div class="tile-v">${total}</div><div class="tile-l">repetitions</div></div>
+        <div class="tile"><div class="tile-v">${fmtDur(s.active_seconds)}</div><div class="tile-l">session time${s.planned_minutes ? ` (of ${Number(s.planned_minutes)} min)` : ''}</div></div>
+        <div class="tile"><div class="tile-v">${s.moving_seconds != null ? fmtDur(moving) : '–'}</div><div class="tile-l">moving time (breaks over 30 s left out)</div></div>
+        <div class="tile"><div class="tile-v">${s.moving_seconds != null ? perActiveMin(total, moving) : '–'}</div><div class="tile-l">reps per active minute</div></div>
+    </div>
+    <div class="card"><h2>Per movement</h2><table class="data"><thead><tr><th>Movement</th><th>Button</th>
+        <th class="num">Reps</th><th class="num">Reps / active min</th><th class="num">Hold (median)</th>
+        <th class="num">Range of motion (median)</th><th class="num">Best repetition</th></tr></thead><tbody>
+        ${s.session_counts.map(c => `<tr><td>${esc(label(c.movement))}</td><td>${esc(c.button || '–')}</td>
+            <td class="num">${c.reps}</td><td class="num">${s.moving_seconds != null ? perActiveMin(c.reps, moving) : '–'}</td>
+            <td class="num">${c.hold_median_s != null ? Number(c.hold_median_s).toFixed(2) + ' s' : '–'}</td>
+            <td class="num">${romText(c.rom_median, c.rom_unit)}</td><td class="num">${romText(c.rom_max, c.rom_unit)}</td></tr>`).join('')}
+    </tbody></table>
+    <p class="muted small">Range of motion: elbow raise = shoulder angle between arm and body; mouth open = % of face height; shoulder shrug = % of shoulder width. Camera estimate (2-D).</p></div>
+    <div class="card"><h2>The patient’s answers after the session</h2>
+        <table class="data"><tbody><tr><th>How hard was it? (Borg CR10)</th><td>${answer(s.effort)}</td></tr>
+        <tr><th>Pain</th><td>${answer(s.pain)}</td></tr></tbody></table></div>
     <div class="card"><table class="data"><tbody>
-        <tr><th>Active time</th><td>${fmtDur(s.active_seconds)}${s.planned_minutes ? ` of ${Number(s.planned_minutes)} min planned` : ''}</td></tr>
-        <tr><th>Ended</th><td>${s.ended_at ? fmtDate(s.ended_at) : '–'}${s.end_reason ? ` (${esc(END_REASONS[s.end_reason] || s.end_reason)})` : ''}</td></tr>
-        <tr><th>Total repetitions</th><td><b>${total}</b></td></tr></tbody></table></div>
-    <div class="card"><h2>Per movement</h2><table class="data"><thead><tr><th>Movement</th><th>Button</th><th class="num">Repetitions</th></tr></thead><tbody>
-        ${s.session_counts.map(c => `<tr><td>${esc(label(c.movement))}</td><td>${esc(c.button || '–')}</td><td class="num">${c.reps}</td></tr>`).join('')}
-    </tbody></table></div>
-    ${owner ? `<div class="card"><button class="btn danger" id="sdel">Delete this session</button><span id="sdel-c"></span></div>` : ''}`;
+        <tr><th>Ended</th><td>${s.ended_at ? fmtDate(s.ended_at) : '–'}${s.end_reason ? ` (${esc(END_REASONS[s.end_reason] || s.end_reason)})` : ''}</td></tr></tbody></table>
+        ${owner ? `<p><button class="btn danger" id="sdel">Delete this session</button><span id="sdel-c"></span></p>` : ''}</div>`;
     if (owner) $('#sdel').onclick = () => {
         $('#sdel-c').innerHTML = ` <span class="small">Sure? This can’t be undone.</span> <button class="btn danger small" id="sdel-yes">Yes, delete</button>`;
         $('#sdel-yes').onclick = async () => {

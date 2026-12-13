@@ -27,6 +27,56 @@ VISION_MODEL = os.environ.get("PLAYABLE_VISION_MODEL", "pose_face").strip().lowe
 # (2026-11-29: mouth_open toggled 145 times in 7 min with a single threshold).
 RELEASE_RATIO = 0.6
 
+# Range of motion (ROM) per movement, saved with every repetition (Ido, 2026-12-13).
+# Measured in the 2-D camera image, so it is an estimate (compare with a goniometer):
+#   elbow raise  - shoulder angle between the upper arm and the side of the body (degrees;
+#                  arm down ~0-20, arm sideways 90, overhead ~180)
+#   mouth open   - inner-lip gap as % of face height
+#   shoulder shrug - height difference of the two shoulders as % of shoulder width
+#   arm forward  - none (the camera's depth estimate is too noisy)
+ROM_UNITS = {
+    "left_elbow_raise": "deg", "right_elbow_raise": "deg",
+    "mouth_open": "% face",
+    "left_shoulder_shrug": "% shoulders", "right_shoulder_shrug": "% shoulders",
+}
+FRAME_W, FRAME_H = 640, 480   # landmarks are normalized to the frame: undo it for angles
+# MediaPipe Pose landmark numbers
+_LS, _RS, _LE, _RE, _LH, _RH = 11, 12, 13, 14, 23, 24
+
+
+def compute_rom(gesture: str, pose, face) -> Optional[float]:
+    """ROM value of one movement in one frame, or None (no landmarks / no ROM for it)."""
+    import math
+    try:
+        if gesture in ("left_elbow_raise", "right_elbow_raise"):
+            if pose is None:
+                return None
+            lm = pose.landmark
+            s, e, h = ((lm[_LS], lm[_LE], lm[_LH]) if gesture.startswith("left")
+                       else (lm[_RS], lm[_RE], lm[_RH]))
+            v1 = ((e.x - s.x) * FRAME_W, (e.y - s.y) * FRAME_H)   # shoulder -> elbow
+            v2 = ((h.x - s.x) * FRAME_W, (h.y - s.y) * FRAME_H)   # shoulder -> hip
+            n1, n2 = math.hypot(*v1), math.hypot(*v2)
+            if n1 < 1e-6 or n2 < 1e-6:
+                return None
+            cos = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)))
+            return round(math.degrees(math.acos(cos)), 1)
+        if gesture == "mouth_open":
+            r = GestureDetector.mouth_ratio(face)
+            return round(100 * r, 1) if r is not None else None
+        if gesture in ("left_shoulder_shrug", "right_shoulder_shrug"):
+            if pose is None:
+                return None
+            ls, rs = pose.landmark[_LS], pose.landmark[_RS]
+            width = math.hypot((ls.x - rs.x) * FRAME_W, (ls.y - rs.y) * FRAME_H)
+            if width < 1e-6:
+                return None
+            diff = (rs.y - ls.y) if gesture.startswith("left") else (ls.y - rs.y)
+            return round(100 * diff * FRAME_H / width, 1)
+    except (IndexError, AttributeError, TypeError):
+        return None
+    return None
+
 
 class GestureDetector:
     """Detects body movements using MediaPipe Pose."""
@@ -99,6 +149,8 @@ class GestureDetector:
 
         # Gestures currently ON (hysteresis state, see _hysteresis)
         self._gesture_on = set()
+        # ROM of each mapped movement in the last frame (see compute_rom)
+        self.rom = {}
 
         # Latency instrumentation (see core/latency.py)
         self.frame_id = 0
@@ -358,6 +410,7 @@ class GestureDetector:
 
         # Process current frame
         landmarks = self.process_frame()
+        self.rom = {}
         if landmarks is None:
             # Tracking lost: report every mapped gesture as absent, so held buttons
             # are released by the debounce (was: return [] -> button stuck pressed).
@@ -423,6 +476,12 @@ class GestureDetector:
 
         # Update previous landmarks for next frame
         self.previous_landmarks = self.current_landmarks
+
+        # Range of motion of each mapped movement (saved with every repetition)
+        for gesture_name in mappings:
+            value = compute_rom(gesture_name, self.current_landmarks, self.current_face_landmarks)
+            if value is not None:
+                self.rom[gesture_name] = value
 
         return detected_events
 

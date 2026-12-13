@@ -77,8 +77,9 @@ class FakeCloud:
     def device_upload_session(self, p_session):
         if p_session["patient_id"] not in self.patients:
             return "patient_gone"
-        if p_session["id"] in self.sessions:
-            return "duplicate"
+        if p_session["id"] in self.sessions:   # the real function updates it (answers come later)
+            self.sessions[p_session["id"]] = p_session
+            return "updated"
         self.sessions[p_session["id"]] = p_session
         return "ok"
 
@@ -206,6 +207,26 @@ class CloudSyncTests(unittest.TestCase):
         n = self.cloud.calls.count("device_upload_session")
         self.sync.sync_once()
         self.assertEqual(self.cloud.calls.count("device_upload_session"), n)
+
+    def test_answers_after_upload_are_sent_and_rom_goes_up(self):
+        pid = self.cloud.add_patient("dana", "First123", ["right_elbow_raise"])
+        self.sync.sync_once()
+        b = self.db.get_patient_movements(pid)["right_elbow_raise"]
+        self.rec.start(pid, None, {"right_elbow_raise": b}, {})
+        for v in (90, 110):
+            self.rec.on_event(b, "press")
+            self.rec.on_event(b, "release", v)
+        sid = self.rec.end(reason="patient_finished")["id"]
+        self.sync.sync_once()
+        up = self.cloud.sessions[sid]
+        self.assertIsNone(up["effort"])
+        c = up["counts"][0]
+        self.assertEqual((c["rom_median"], c["rom_max"], c["rom_unit"]), (100, 110, "deg"))
+        self.assertIn("moving_seconds", up)
+        self.db.set_session_feedback(sid, 7, 0)           # the patient answers afterwards
+        self.sync.sync_once()
+        self.assertEqual((self.cloud.sessions[sid]["effort"], self.cloud.sessions[sid]["pain"]), (7, 0))
+        self.assertEqual(self.sync.pending(self.db)["sessions"], 0)
 
     def test_offline_session_uploads_later(self):
         pid = self.cloud.add_patient("dana", "First123", ["mouth_open"])

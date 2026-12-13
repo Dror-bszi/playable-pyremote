@@ -77,7 +77,23 @@ sess = {"id": sid, "patient_id": pid, "started_at": iso(now() - dt.timedelta(min
 s, r = call("POST", "/rest/v1/rpc/device_upload_session", D, {"p_session": sess})
 check("device uploads a session", s == 200 and r == "ok", (s, r))
 s, r = call("POST", "/rest/v1/rpc/device_upload_session", D, {"p_session": sess})
-check("uploading it again changes nothing", s == 200 and r == "duplicate", (s, r))
+check("uploading it again updates it (no duplicate)", s == 200 and r == "updated", (s, r))
+s, r = call("GET", f"/rest/v1/sessions?patient_id=eq.{pid}&select=id", A)
+check("...still one session", s == 200 and len(r) == 1, (s, r))
+# the patient answers after the upload; counts carry hold time + range of motion
+sess = dict(sess, effort=6, pain=1, moving_seconds=812.5, counts=[
+    {"movement": "right_elbow_raise", "button": "CROSS", "reps": 43, "hold_median_s": 0.52,
+     "rom_median": 96.5, "rom_max": 131.0, "rom_unit": "deg"},
+    {"movement": "mouth_open", "button": "TRIANGLE", "reps": 13, "hold_median_s": 0.46,
+     "rom_median": 14.2, "rom_max": 21.0, "rom_unit": "% face"}])
+s, r = call("POST", "/rest/v1/rpc/device_upload_session", D, {"p_session": sess})
+check("re-upload with the answers", s == 200 and r == "updated", (s, r))
+s, r = call("GET", f"/rest/v1/sessions?id=eq.{sid}&select=effort,pain,moving_seconds,session_counts(movement,rom_median,rom_max,hold_median_s)", A)
+ok = s == 200 and r[0]["effort"] == 6 and r[0]["pain"] == 1 and float(r[0]["moving_seconds"]) == 812.5 and \
+     {c["movement"]: float(c["rom_max"]) for c in r[0]["session_counts"]} == {"right_elbow_raise": 131.0, "mouth_open": 21.0}
+check("therapist sees answers, moving time and range of motion", ok, (s, r))
+s, r = call("POST", "/rest/v1/rpc/device_upload_session", D, {"p_session": dict(sess, effort=11)})
+check("an answer above 10 is refused", s >= 400, (s, r))
 s, r = call("GET", f"/rest/v1/sessions?patient_id=eq.{pid}&select=id,active_seconds,session_counts(movement,reps)", A)
 ok = s == 200 and len(r) == 1 and {c["movement"]: c["reps"] for c in r[0]["session_counts"]} == {"right_elbow_raise": 43, "mouth_open": 13}
 check("therapist sees the session with reps per movement", ok, (s, r))

@@ -146,24 +146,33 @@ def _ts(value: Optional[str]) -> datetime:
 
 
 def session_payload(db: Database, session: Dict[str, Any]) -> Dict[str, Any]:
-    """What device_upload_session expects for one finished local session."""
-    settings = json.loads(session.get("settings_json") or "{}")
-    movements: Dict[str, str] = settings.get("movements", {})
-    if "used" in settings:  # movements the patient had turned off are left out (not "0 reps")
-        movements = {m: b for m, b in movements.items() if m in settings["used"]}
-    reps = db.session_rep_counts(session["id"])
+    """What device_upload_session expects for one finished local session.
+
+    Counts per movement come from core.session_summary (the same numbers the Pi shows):
+    reps, median hold time and range of motion (median / max). Movements the patient had
+    turned off for the whole session are left out ("used" in settings_json).
+    """
+    from core.session_summary import summarize
+    summary = summarize(db, session["id"]) or {"movements": {}}
     total = (_ts(session["ended_at"]) - _ts(session["started_at"])).total_seconds()
     active = max(0.0, total - float(session.get("paused_seconds") or 0))
-    counts = [{"movement": m, "button": (movements.get(m) or None), "reps": int(reps.get(m, 0))}
-              for m in sorted(set(movements) | set(reps))]
-    for c in counts:  # the cloud knows fewer buttons than the Pi (e.g. PS): drop unknown ones
-        if c["button"] not in CLOUD_BUTTONS:
-            c["button"] = None
+    counts = []
+    for m, v in sorted(summary["movements"].items()):
+        counts.append({
+            "movement": m,
+            "button": v["button"] if v["button"] in CLOUD_BUTTONS else None,
+            "reps": int(v["reps"]),
+            "hold_median_s": v.get("median_hold_s"),
+            "rom_median": v.get("rom_median"), "rom_max": v.get("rom_max"),
+            "rom_unit": v.get("rom_unit"),
+        })
     return {
         "id": session["id"], "patient_id": session["patient_id"],
         "started_at": session["started_at"], "ended_at": session["ended_at"],
         "active_seconds": round(active, 1), "planned_minutes": session.get("planned_minutes"),
         "end_reason": session.get("end_reason"), "counts": counts,
+        "moving_seconds": summary.get("moving_seconds"),
+        "effort": session.get("effort"), "pain": session.get("pain"),
     }
 
 

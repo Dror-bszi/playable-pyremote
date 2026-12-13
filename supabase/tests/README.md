@@ -19,4 +19,4 @@ delete from auth.users
  where email like 'rls-%@example.com' or email like 'pi-test-%@devices.playable.local';
 ```
 
-Last run 2026-12-13: rls_test 37/37, device_test 25/25.
+Last run 2026-12-13 (after the session-details migration): rls_test 37/37, device_test 29/29.

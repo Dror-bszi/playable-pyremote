@@ -120,6 +120,35 @@
         poll();
     }
 
+    // ── After a session: how hard was it / did it hurt (0-10). Skipped ones are not asked again.
+    const answers = {effort: null, pain: null};
+    let feedbackFor = null;
+    document.querySelectorAll('.fb-scale').forEach(row => {
+        row.innerHTML = Array.from({length: 11}, (_, i) => `<button type="button" data-v="${i}">${i}</button>`).join('');
+        row.querySelectorAll('button').forEach(b => b.onclick = () => {
+            answers[row.dataset.q] = Number(b.dataset.v);
+            row.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+            $('fb-send').disabled = false;
+        });
+    });
+    function showFeedback(due) {
+        const skipped = sessionStorage.getItem('fb-skipped');
+        const want = due && due.session_id !== skipped ? due.session_id : null;
+        if (want === feedbackFor) return;
+        feedbackFor = want;
+        answers.effort = answers.pain = null;
+        document.querySelectorAll('.fb-scale button').forEach(x => x.classList.remove('on'));
+        $('fb-send').disabled = true;
+        $('feedback-card').classList.toggle('hidden', !want);
+    }
+    $('fb-skip').onclick = () => { sessionStorage.setItem('fb-skipped', feedbackFor); showFeedback(null); };
+    $('fb-send').onclick = async () => {
+        const r = await fetch('/api/patient/session/feedback', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({session_id: feedbackFor, effort: answers.effort, pain: answers.pain})});
+        if (r.ok) { showFeedback(null); message('Thank you! Your answers were sent to your therapist.'); }
+        else message('Could not send your answers, please try again.', 'error');
+    };
+
     async function poll() {
         let me;
         try {
@@ -144,6 +173,7 @@
         const anyOn = !me.enabled || Object.values(me.enabled).some(Boolean);
         lastMe = me;
         showReady();
+        showFeedback(me.feedback_due);
         const c = me.cloud || {};
         $('cloud-note').textContent = !c.enabled ? '' :
             (c.online === false ? 'Offline right now – your sessions are saved here and sent to your therapist later.' : '');

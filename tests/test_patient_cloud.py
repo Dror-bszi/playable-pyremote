@@ -250,6 +250,40 @@ class PatientCloudTests(unittest.TestCase):
                                                                   "mouth_open": False})
         self.assertEqual(self.toggle("left_elbow_raise", True).status_code, 400)   # not prescribed
 
+    def test_questions_after_session(self):
+        self._ready()
+        self.c.post("/api/patient/session/start", json={})
+        self.assertIsNone(self.c.get("/api/patient/me").get_json()["feedback_due"])  # running: not yet
+        sid = self.c.post("/api/patient/session/end").get_json()["session_id"]
+        due = self.c.get("/api/patient/me").get_json()["feedback_due"]
+        self.assertEqual(due["session_id"], sid)
+        n = len(self.triggers)
+        bad = self.c.post("/api/patient/session/feedback", json={"session_id": sid, "effort": 11, "pain": 0})
+        self.assertEqual(bad.status_code, 400)
+        r = self.c.post("/api/patient/session/feedback", json={"session_id": sid, "effort": 4, "pain": None})
+        self.assertEqual(r.status_code, 200)
+        self.assertGreater(len(self.triggers), n)                     # uploaded again
+        self.assertIsNone(self.c.get("/api/patient/me").get_json()["feedback_due"])
+        row = self.db.get_session(sid)
+        self.assertEqual((row["effort"], row["pain"]), (4, None))
+        other = self.c.post("/api/patient/session/feedback", json={"session_id": "nope", "effort": 1})
+        self.assertEqual(other.status_code, 404)
+
+    def test_no_movement_input_after_session_ends(self):
+        self._ready()
+        self.c.post("/api/patient/session/start", json={})
+        self.assertEqual(self._mapping_file(), {"right_elbow_raise": "CROSS", "mouth_open": "TRIANGLE"})
+        self.c.post("/api/patient/session/end")
+        with open(self.mappings) as fh:
+            cfg = json.load(fh)
+        self.assertEqual(cfg["mappings"], {})                       # nothing goes to the PS5
+        self.assertEqual(cfg["thresholds"]["raise_minimum"], 0.05)  # thresholds kept
+        # the same after a session that ends because its time is up
+        self.c.post("/api/patient/session/start", json={})
+        self.assertNotEqual(self._mapping_file(), {})
+        self.rec.end(reason="time_up")
+        self.assertEqual(self._mapping_file(), {})
+
     def test_patient_deleted_in_cloud_is_signed_out(self):
         self.sign_in()
         self.choose_password()

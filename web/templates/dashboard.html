@@ -60,6 +60,21 @@
                     <button id="btn-my-end" class="btn btn-danger hidden">&#9632; End session</button>
                 </div>
                 <div id="my-session-message" class="message hidden"></div>
+
+                <!-- After a session: effort (Borg CR10) and pain (0-10), Ido 2026-12-13 -->
+                <div id="feedback-card" class="feedback-card hidden">
+                    <h3>Two quick questions about your session</h3>
+                    <p class="fb-q">How hard was it?</p>
+                    <div class="fb-scale" data-q="effort"></div>
+                    <div class="fb-anchors"><span>0 · nothing at all</span><span>5 · hard</span><span>10 · maximal</span></div>
+                    <p class="fb-q">Did it hurt?</p>
+                    <div class="fb-scale" data-q="pain"></div>
+                    <div class="fb-anchors"><span>0 · no pain</span><span>5 · moderate</span><span>10 · worst pain</span></div>
+                    <div class="my-session-buttons">
+                        <button id="fb-send" class="btn btn-primary" disabled>Send</button>
+                        <button id="fb-skip" class="btn btn-secondary">Skip</button>
+                    </div>
+                </div>
             </section>
 
             <!-- ── Patient: my past sessions, reps and time only (decision 2026-12-13) ── -->

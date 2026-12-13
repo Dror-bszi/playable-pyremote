@@ -133,10 +133,7 @@ class VisionSensor:
 
                 # Apply thresholds from configuration
                 thresholds = self.gesture_mapping.get_thresholds()
-                self.gesture_detector.update_thresholds(
-                    thresholds['delta_threshold'],
-                    thresholds['raise_minimum']
-                )
+                self._apply_thresholds(thresholds)
 
                 logger.info("Vision Sensor initialized successfully")
                 logger.info(f"Active mappings: {self.gesture_mapping.get_active_mappings()}")
@@ -381,6 +378,20 @@ class VisionSensor:
         """Frame id of the frame currently being processed (latency log)."""
         return getattr(self.gesture_detector, 'frame_id', '')
 
+    def _apply_thresholds(self, thresholds: dict):
+        """Pass ALL thresholds from mappings.json to the detector.
+
+        Bug B1 (found 2026-12-13): only delta_threshold and raise_minimum were
+        passed, so mouth_open_minimum / shrug_minimum from the file (incl. the
+        per-patient values written at session start) were silently ignored.
+        """
+        self.gesture_detector.update_thresholds(
+            thresholds['delta_threshold'],
+            thresholds['raise_minimum'],
+            thresholds.get('shrug_minimum'),
+            thresholds.get('mouth_open_minimum'),
+        )
+
     def _reload_config_if_changed(self):
         """
         Check if config/mappings.json has been modified and reload if so.
@@ -404,10 +415,7 @@ class VisionSensor:
             thresholds = self.gesture_mapping.get_thresholds()
 
             if self.gesture_detector:
-                self.gesture_detector.update_thresholds(
-                    thresholds['delta_threshold'],
-                    thresholds['raise_minimum']
-                )
+                self._apply_thresholds(thresholds)
 
             # Reset debounce state — stale counters from old mappings are invalid
             self._reset_debounce()

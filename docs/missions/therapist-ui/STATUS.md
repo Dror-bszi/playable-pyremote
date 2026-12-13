@@ -7,8 +7,8 @@
 | Code branch | `therapist-ui` (created by Yonatan; the team convention is `feature/<id>`) |
 | Report sections | 4.4 calibration, 4.6 game profiles, 4.7 dashboard · Table I O4. Targets served: calibration ≤ 3 min per movement; 20-min session without failure; SUS ≥ 65 |
 | State | 🔄 in progress |
-| Last update | 2026-12-13 by Ido (Claude session): cloud DB, therapist app, Pi sync, patient dashboard, movement on/off – committed and pushed |
-| Last code commit | `3aeac4d` on `therapist-ui` (pushed): Pi cloud sync + patient sign-in + movement on/off. Before: `c220795` cloud DB + therapist app, `bcbd8f6` B1 fix, `71c678c` |
+| Last update | 2026-12-13 by Ido (Claude session): + ROM, after-session questions, summary/trends, no input outside a session (`4b29ea3`) |
+| Last code commit | `4b29ea3` on `therapist-ui` (pushed): ROM, after-session questions, summary + trends, no movement input outside a session. Before: `3aeac4d`, `c220795`, `bcbd8f6` |
 
 ## 1. Goal and definition of done
 - Goal: turn the existing Flask dashboard into a tool physiotherapists use in a real session. They sign in, open a patient with the patient's key, set the patient's movements and thresholds, run a session with live repetition counts, and see a session summary and progress across sessions. Data is saved on the Pi and synced to an outside cloud service.
@@ -50,6 +50,10 @@
 | 4h | Fix B1 (mouth/shrug thresholds not applied on reload, `core/vision_sensor.py:136,407`) so per-patient thresholds work | ✅ | 2026-12-13 `core/vision_sensor.py` `_apply_thresholds`; test `tests/test_vision_thresholds.py` |
 | 4i | Migration (P01–P03), offline end-to-end test, checking guide | 🔄 | Live Pi on schema 4, old P01–P03 kept (local, not in the cloud). Offline end-to-end not tested on the real Pi (unit-tested only). Old therapist pages on the Pi not removed (Yonatan's call) |
 | 4j | **Patient turns movements on/off** (Ido, 2026-12-13): switch per movement on the patient dashboard, remembered, also mid-session; off = not detected, not counted, not in reports ("–"); 0 on = can play with the controller but no session | ✅ | `3aeac4d`. Played 2026-12-13 14:38: only right elbow on → 18 reps, uploaded with right elbow only; FPS 29.2 without mouth_open (23.7 with it) |
+| 4k | **Range of motion per repetition** (peak while held; elbow = shoulder angle °, mouth = % face height, shrug = % shoulder width; 2-D estimate) | ✅ | `4b29ea3`. 15:02 session: 76/76 reps with ROM; left elbow median 133°, right 117°, mouth 20.5 %. Only reps that passed the threshold get a ROM (min ≈ 95–100° for elbows) |
+| 4l | **After-session questions** on the Pi: effort (Borg CR10) + pain (0–10), also after time-up, skippable; uploaded with the session | ✅ | `4b29ea3`. Cloud migration `20261213150000_session_details` (re-upload updates) |
+| 4m | **Session summary + trends** in the therapist app: tiles, per movement reps / reps per active min / hold / ROM median+best, answers; trends for reps, hold, ROM (per movement), effort/pain | ✅ | `4b29ea3`. Left/right balance card and alerts: not now (Ido) |
+| 4n | **No movement input outside a session**: session end + service start empty the mapping | ✅ | `4b29ea3`. Staff mapping panel still works for measurements |
 | 5 | Per-frame movement values (range of motion) | ⏸ not now | Ido doesn't know yet if he will add them. Build without them |
 | 6 | Repetition counter: count every press sent to the PS5, per movement | ✅ | `core/session_recorder.py`, hooked into `core/vision_sensor.py` (4 places a button event is sent) |
 | 7 | Live session screen (therapist): counter per movement, Start / Pause / End, optional goal | ✅ | `web/sessions.py`, `session_live.html`. Also: time left, reps/min, "no rep for 60 s" warning, notes saved automatically |
@@ -263,6 +267,7 @@ Write what failed (step number + what you saw) under §7, and one line in §10 S
 ## 10. Session log
 | Date | Who | What was done | Commit |
 |---|---|---|---|
+| 2026-12-13 | Ido + Claude | ROM + questions + summary/trends + no input outside a session; played a 2-min session (ROM on every rep, effort 5 / pain 2) | `4b29ea3` |
 | 2026-12-13 | Ido + Claude | Played 2 sessions as `gay.shapiro` (306 reps / 9 min, then 18 reps with only right elbow on); sign-in of a just-created patient fixed; movement on/off added | `3aeac4d` |
 | 2026-12-13 | Ido + Claude | Built steps 4d–4h: Supabase schema (62 cloud tests), therapist app, Pi cloud sync, patient sign-in/password/My sessions, B1 fix. Deployed to the Pi (backup `~/backups/before-cloud-*`). 88 Pi tests pass | `bcbd8f6`, `c220795`, `3aeac4d` |
 | 2026-11-29 | Yonatan + Claude | Planning: reviewed Ido's branch; agreed event format and rep definition with Ido; decided access by patient key, storage (Pi then outside cloud), English UI | `859d89f` (no code yet) |
